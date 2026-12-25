@@ -56,6 +56,12 @@ lowering profiles:
   vendored app builds reuse compiled SwiftPM dependency state even when an
   agent changes `--workdir`. Pass `--no-reuse-build-scratch` to restore the
   older `WORKDIR/.build-check` behavior for one-off isolation.
+- Generated package materialization is also content-aware. The Linux package
+  generator stages the package into a temporary directory, then checksum-syncs
+  it into the stable `WORKDIR/package` path. If the generated Swift files,
+  resources, and manifest are unchanged, the final package directory is left
+  untouched so SwiftPM does not rebuild app targets just because the generator
+  ran again.
 - The generic profile also caches copied/lowered app source under
   `.build/quillui-lowered-source-cache`. The cache key hashes the app source and
   QuillUI lowering-tool inputs, so repeated vendored-source builds can skip the
@@ -67,9 +73,11 @@ lowering profiles:
   `vendor/apps/<name>` instead of invalidating Enchanted because QuillCode,
   CodeEdit, or another vendored fixture changed.
 - `--source-app` builds automatically scan `Package.resolved` below the selected
-  checkout and copy matching local SwiftPM checkouts into `third_party/` before
-  lowering. The scan uses `--no-resolve` by default, so normal local and CI builds
-  stay no-network while still preferring checked-in source. Pass
+  checkout and first verify that the pins are already covered by checked-in
+  `third_party/` SwiftPM sources. Only incomplete coverage falls back to copying
+  matching local SwiftPM checkouts into `third_party/` before lowering. The scan
+  uses `--no-resolve` by default, so normal local and CI builds stay no-network
+  while still preferring checked-in source. Pass
   `--no-vendor-swiftpm-sources` for debugging a raw checkout, or pass
   `--vendor-swiftpm-sources` to force the scan when an inherited environment
   disabled auto mode. Set `QUILLUI_APP_VENDOR_SWIFTPM_RESOLVE=1` only when
@@ -79,8 +87,9 @@ lowering profiles:
   The public builder also writes an app-lockfile stamp under
   `.build/quillui-vendored-swiftpm-source-stamps`; if the same vendored app
   checkout and `Package.resolved` inputs are used again, and the checked-in
-  `third_party/*/Package*.swift` manifest fingerprint still matches, it skips
-  the whole dependency-vendoring pass before lowering. Set
+  manifests for that app's selected `third_party/` package pins still match, it
+  skips the whole dependency-vendoring pass before lowering. Unrelated vendored
+  package manifest churn does not invalidate another app's stamp. Set
   `QUILLUI_VENDOR_FORCE=1` to refresh a vendored package tree deliberately.
 - `--profile` selects a source-lowering script from `scripts/profiles/`.
 - `--list-profiles` prints installed profiles.
@@ -201,10 +210,10 @@ builds can use `--source-app quillcode` plus the prepared-package and lowered
 source caches without cloning the app or creating fresh remote working copies.
 The build script stamps successful app-lockfile scans, so once the vendored
 source and `third_party/` package trees are in place, identical follow-up builds
-do not spend time walking the dependency graph just to prove it is already
-vendored. Use `--hydrate-missing` only when intentionally refreshing missing
-SwiftPM checkouts from the exact revisions pinned in `Package.resolved`; use
-`--resolve` only when the app checkout itself needs SwiftPM to create or update
+skip the dependency-vendoring pass entirely. Use `--hydrate-missing` only when
+intentionally refreshing missing SwiftPM checkouts from the exact revisions
+pinned in `Package.resolved`; use `--resolve` only when the app checkout itself
+needs SwiftPM to create or update
 those pins.
 
 The vendoring pass also patches known transitive package manifests so their
@@ -231,12 +240,16 @@ packages copied too.
 The generator then rewrites URL dependencies to local paths and stores
 QuillUI-prepared package copies in the shared prepared-package cache.
 
-Generated app builds also default `QUILLUI_RUNTIME_ONLY_MACROS=1` for the final
-SwiftPM runtime build. The lowering phase removes SwiftData/Observation/Preview
-macro use before compilation, so the runtime graph can link QuillData, SwiftUI,
-Observation, and FoundationModels without compiling the SwiftSyntax-backed
-macro plugin targets. Set `QUILLUI_RUNTIME_ONLY_MACROS=0` only when intentionally
-building an unlowered source tree that still expands those macros.
+Generated app builds also default `QUILLUI_RUNTIME_ONLY_MACROS=1` for the
+generator's SwiftPM build and the final artifact lookup. The lowering phase
+removes SwiftData/Observation/Preview macro use before compilation, so the
+runtime graph can link QuillData, SwiftUI, Observation, and FoundationModels
+without compiling the SwiftSyntax-backed macro plugin targets. If the generated
+source still contains SwiftData/QuillData macro spellings such as `@Attribute`,
+`@Relationship`, `#Predicate`, or `#QuillPredicate`, the generator automatically
+falls back to `QUILLUI_RUNTIME_ONLY_MACROS=0` for that build so the package stays
+correct. Set `QUILLUI_RUNTIME_ONLY_MACROS=0` when intentionally building an
+unlowered source tree that still expands those macros.
 
 The standard Linux build image and CI dependency sets include both `libc++-dev`
 and `libc++abi-dev`. Some vendored app dependencies, including editor/parser
@@ -732,7 +745,7 @@ separate from the normal test suite because it intentionally maps a temporary
 GTK window to get a real render node:
 
 ```bash
-GTK_A11Y=none GSK_RENDERER=cairo QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER=1 xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux-offscreen --filter imageRendererOffscreenPipelineProducesRealPNG
+GTK_A11Y=none GSK_RENDERER=cairo QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER=1 xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKOffscreenImageRendererTests
 ```
 
 Use `scripts/linux-swift-test.sh` instead of calling `swift test` directly on

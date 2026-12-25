@@ -261,9 +261,20 @@ print(digest.hexdigest())
 PY
 }
 
+vendor_swiftpm_app_packages() {
+  local app_name="$1"
+
+  "$ROOT_DIR/scripts/vendor-swiftpm-sources.sh" \
+    --app "$app_name" \
+    --no-resolve \
+    --print-package-list
+}
+
 run_vendor_swiftpm_sources_for_app() {
   local app_name="$1"
   local checkout_dir="$2"
+  local app_packages=()
+  local package=""
   local stamp_key=""
   local stamp_file=""
   local vendor_swiftpm_args=("$ROOT_DIR/scripts/vendor-swiftpm-sources.sh" "--app" "$app_name")
@@ -277,6 +288,11 @@ run_vendor_swiftpm_sources_for_app() {
     return
   fi
 
+  while IFS= read -r package; do
+    [[ -n "$package" ]] || continue
+    app_packages+=("$package")
+  done < <(vendor_swiftpm_app_packages "$app_name")
+
   stamp_key="$(vendor_swiftpm_app_stamp_key "$app_name" "$checkout_dir" "$VENDOR_SWIFTPM_RESOLVE")"
   stamp_file="$VENDOR_SWIFTPM_STAMP_DIR/$app_name-$stamp_key.stamp"
   if [[ -f "$stamp_file" ]]; then
@@ -285,6 +301,12 @@ run_vendor_swiftpm_sources_for_app() {
       return
     fi
     echo "Vendored SwiftPM source scan stamp is stale; refreshing: $stamp_file" >&2
+  fi
+
+  if "${vendor_swiftpm_args[@]}" --check-vendored >/dev/null; then
+    echo "Vendored SwiftPM package sources already cover $app_name"
+    quillui_write_vendored_swiftpm_app_stamp "$ROOT_DIR" "$stamp_file" "$app_name" "$stamp_key" "${app_packages[@]}"
+    return
   fi
 
   "${vendor_swiftpm_args[@]}"
@@ -296,7 +318,7 @@ QUILLUI_APP_VENDOR_SWIFTPM_RESOLVE=1 when network access is deliberately allowed
 MSG
     return 66
   fi
-  quillui_write_vendored_swiftpm_app_stamp "$ROOT_DIR" "$stamp_file" "$app_name" "$stamp_key"
+  quillui_write_vendored_swiftpm_app_stamp "$ROOT_DIR" "$stamp_file" "$app_name" "$stamp_key" "${app_packages[@]}"
 }
 
 vendor_swiftpm_sources_enabled() {
@@ -755,8 +777,21 @@ QUILLUI_GENERATED_BUILD_SCRATCH="$BUILD_SCRATCH" \
 QUILLUI_REQUIRE_VENDORED_SOURCES="${QUILLUI_REQUIRE_VENDORED_SOURCES:-1}" \
 "$PROFILE_SCRIPT"
 
+quillui_generated_source_requires_macro_plugin() {
+  local source_root="$1"
+
+  grep -R -E -q --include='*.swift' '(^|[^[:alnum:]_])(@(Model|Attribute|Relationship|Transient)([^[:alnum:]_]|$)|#(Predicate|QuillPredicate)([^[:alnum:]_]|$))' "$source_root"
+}
+
+quillui_runtime_only_macros="${QUILLUI_RUNTIME_ONLY_MACROS:-1}"
+validate_boolean_flag "$quillui_runtime_only_macros" "QUILLUI_RUNTIME_ONLY_MACROS"
+if [[ "$quillui_runtime_only_macros" == "1" ]] && quillui_generated_source_requires_macro_plugin "$WORK_ROOT/package/Sources/GeneratedSwiftUILinuxApp"; then
+  echo "==> generated source still contains Swift macro syntax; disabling runtime-only macro stubs"
+  quillui_runtime_only_macros=0
+fi
+
 if [[ "$NORMALIZED_BACKEND_FACADE" == "qt" ]]; then
-  BIN_DIR="$(QUILLUI_RUNTIME_ONLY_MACROS="${QUILLUI_RUNTIME_ONLY_MACROS:-1}" QUILLUI_LINUX_BACKEND=qt "$ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" swift build \
+  BIN_DIR="$(QUILLUI_RUNTIME_ONLY_MACROS="$quillui_runtime_only_macros" QUILLUI_LINUX_BACKEND=qt "$ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" swift build \
     --disable-index-store \
     --package-path "$WORK_ROOT/package" \
     --scratch-path "$BUILD_SCRATCH" \
@@ -765,7 +800,7 @@ else
   "$ROOT_DIR/scripts/prepare-linux-build-backend.sh" \
     --backend gtk \
     --scratch-path "$BUILD_SCRATCH"
-  BIN_DIR="$(QUILLUI_RUNTIME_ONLY_MACROS="${QUILLUI_RUNTIME_ONLY_MACROS:-1}" QUILLUI_LINUX_BACKEND=gtk "$ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" swift build \
+  BIN_DIR="$(QUILLUI_RUNTIME_ONLY_MACROS="$quillui_runtime_only_macros" QUILLUI_LINUX_BACKEND=gtk "$ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" swift build \
     --disable-index-store \
     --package-path "$WORK_ROOT/package" \
     --scratch-path "$BUILD_SCRATCH" \

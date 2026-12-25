@@ -48,7 +48,9 @@ if (( ${#swift_files[@]} > 0 )); then
       s/(\.applying\(\s*)\.init\((?=[^)]*\b(?:pointSize|weight|scale|textStyle|paletteColors)\s*:)/$1NSImage.SymbolConfiguration(/g;
       s/: View, Sendable/: View/g;
       s/^([ \t]*)((?:(?:public|open|internal|fileprivate|private)[ \t]+)*func[ \t]+[A-Za-z_][A-Za-z0-9_]*\(controller:[ \t]*TextViewController\b)/$1\@MainActor\n$1$2/gm;
-      s/\.keyboardType\([ \t]*\.URL[ \t]*\)/.keyboardType(KeyboardType.URL)/g;
+      # No keyboardType(.URL) rewrite: QuillUI mirrors Apple with a single
+      # keyboardType(_ type: UIKeyboardType), so leading-dot inference handles
+      # URL the same way it handles .emailAddress and .numberPad.
       s/\.textContentType\([ \t]*\.URL[ \t]*\)/.textContentType(TextContentType.URL)/g;
       s/\bNSMutableAttributedString\s*\(\s*\)/NSMutableAttributedString(string: "")/g;
       s/\bNSAttributedString\s*\(\s*\)/NSAttributedString(string: "")/g;
@@ -58,6 +60,7 @@ if (( ${#swift_files[@]} > 0 )); then
       s/^([ \t]*)(\}[ \t]*else[ \t]+if[ \t]+let[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([^,\n]+?)[ \t]+as\?[ \t]+NSURL[ \t]*),[ \t]*let[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*\3\.absoluteString[ \t]*\{/$1$2 {\n$1    let $5 = $3.absoluteString/gm;
       s/(operation:[ \t]*\@escaping[ \t]*)\(\)[ \t]*->[ \t]*Void/${1}\@Sendable () -> Void/g;
       s/operation:[ \t]*\{[ \t]*completion\(\.success\(([A-Za-z_][A-Za-z0-9_]*)\(\)\)\)[ \t]*\}/operation: { let result = $1(); Task { \@MainActor in completion(.success(result)) } }/g;
+      s/((?:\@escaping[ \t]+)?\@Sendable[ \t]*\(\)[ \t]*->[ \t]*([A-Za-z_][A-Za-z0-9_.]*)[ \t]*=[ \t]*)\2\.init\b(?![ \t]*\()/$1 . "{ " . $2 . "() }"/ge;
       s/^([ \t]*)(?!nonisolated\(unsafe\)[ \t]+)((?:public|internal|fileprivate|private)[ \t]+)?static[ \t]+var[ \t]+(?=[^\n]*=)/$1nonisolated(unsafe) $2static var /gm;
       s/^([ \t]*)(class[ \t]+[A-Za-z_][A-Za-z0-9_]*ViewModel[ \t]*:[^\n{]*\bObservableObject\b)/$1\@MainActor\n$1$2/gm;
       s/^([ \t]*)\@MainActor[ \t]*\n\1\@MainActor[ \t]*\n/$1\@MainActor\n/gm;

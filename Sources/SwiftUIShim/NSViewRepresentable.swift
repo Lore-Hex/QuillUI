@@ -74,25 +74,25 @@ extension NSViewRepresentable {
 /// Host view that lowers an NSViewRepresentable into the active native mount.
 public struct QuillNSViewRepresentableHostView<R: NSViewRepresentable>: View {
 #if QUILLUI_SWIFTUI_GTK_MOUNT
-    let representable: R
+    nonisolated(unsafe) let representable: R
 
-    init(_ representable: R) { self.representable = representable }
+    nonisolated init(_ representable: R) { self.representable = representable }
 
     public var body: some View {
         _QuillGTKRepresentableMountLeaf(representable: representable)
     }
 #elseif QUILLUI_SWIFTUI_QT_MOUNT
-    let representable: R
+    nonisolated(unsafe) let representable: R
 
-    init(_ representable: R) { self.representable = representable }
+    nonisolated init(_ representable: R) { self.representable = representable }
 
     public var body: some View {
         _QuillQtRepresentableMountLeaf(representable: representable)
     }
 #else
-    let representable: R
+    nonisolated(unsafe) let representable: R
 
-    init(_ representable: R) { self.representable = representable }
+    nonisolated init(_ representable: R) { self.representable = representable }
 
     // Graphs without a native mount keep compile-only representables.
     public var body: Never {
@@ -145,6 +145,8 @@ struct _QuillGTKRepresentableMountLeaf<R: NSViewRepresentable>: View, PrimitiveV
                let coordinator = mounted.coordinator as? R.Coordinator {
                 let context = NSViewRepresentableContext<R>(coordinator: coordinator)
                 representable.updateNSView(nsView, context: context)
+                nsView.needsDisplay = true
+                quillGtkQueueDrawWidget(mounted.widget)
                 quillGtkDetachFromParent(mounted.widget)
                 slot = mounted.widget
                 return
@@ -158,6 +160,8 @@ struct _QuillGTKRepresentableMountLeaf<R: NSViewRepresentable>: View, PrimitiveV
                 preconditionFailure(
                     "NSViewRepresentable (\(R.self)) mounted without a usable GTK display")
             }
+            nsView.needsDisplay = true
+            quillGtkQueueDrawWidget(widget)
             // Own the widget so it survives teardown of whichever render tree
             // it was parented in between rebuilds.
             quillGtkRetainWidget(widget)
