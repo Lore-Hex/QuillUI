@@ -2378,6 +2378,14 @@ public struct TabPlacement: Hashable, Sendable {
     public static let sidebarOnly = TabPlacement("sidebarOnly")
 }
 
+public struct AdaptableTabBarPlacement: Hashable, Sendable {
+    private let rawValue: String
+    private init(_ rawValue: String) { self.rawValue = rawValue }
+    public static let automatic = AdaptableTabBarPlacement("automatic")
+    public static let tabBar = AdaptableTabBarPlacement("tabBar")
+    public static let sidebar = AdaptableTabBarPlacement("sidebar")
+}
+
 public struct SharedBackgroundVisibility: Hashable, Sendable {
     public var rawValue: String
     public init(_ rawValue: String) { self.rawValue = rawValue }
@@ -2389,6 +2397,14 @@ public struct SharedBackgroundVisibility: Hashable, Sendable {
 public extension View {
     func tabViewStyle(_ style: PageTabViewStyle) -> Self {
         _ = style
+        return self
+    }
+
+    /// Where a `sidebarAdaptable` tab view shows its tabs. Like that style, it
+    /// has no effect here: the tabs keep the place the backend gives them.
+    func defaultTabBarPlacement(_ defaultPlacement: AdaptableTabBarPlacement) -> Self {
+        _ = defaultPlacement
+        recordSwiftUICompatibilityFallback("defaultTabBarPlacement")
         return self
     }
 
