@@ -123,8 +123,11 @@ struct LinuxBackendAppMatrixTests {
     private static var expectedGeneratedAppRuntimeRows: [String] {
         expectedGeneratedAppProducts.flatMap { product in
             expectedBackends.map { backend in
-                if backend == "qt" {
+                if product == "quill-enchanted-linux", backend == "qt" {
                     return "\(product)\tqt\tqt\tnative"
+                }
+                if backend == "qt" {
+                    return "\(product)\tqt\tgtk\tplatformFallback"
                 }
                 return "\(product)\tgtk\tgtk\tnative"
             }
@@ -394,7 +397,6 @@ struct LinuxBackendAppMatrixTests {
         #expect(nativeOverrides.status == 0, Comment(rawValue: nativeOverrides.output))
         #expect(Self.lines(nativeOverrides.output) == [
             "quill-enchanted-linux\tqt\tqt",
-            "quill-code-desktop-linux\tqt\tqt",
             "quill-qt-interaction-smoke\tqt\tqt"
         ])
 
@@ -1090,6 +1092,69 @@ struct LinuxBackendAppMatrixTests {
         #expect(badGenerated.output.contains("runtime_backend=gtk does not match requested_backend=qt expected_runtime=qt"))
     }
 
+    @Test("profile budget separates startup and steady CPU limits")
+    func profileBudgetSeparatesStartupAndSteadyCPULimits() throws {
+        let root = try packageRoot()
+        let script = root.appendingPathComponent("scripts/check-linux-backend-profile-budget.sh")
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("quillui-profile-cpu-budget-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        let startupSpikeCSV = temporaryDirectory.appendingPathComponent("startup-spike.csv")
+        try """
+        \(Self.profileCSVHeader)
+        quill-code-desktop-linux,gtk,gtk,native,1,2,3,30.6,5.4,ok
+
+        """.write(to: startupSpikeCSV, atomically: true, encoding: .utf8)
+
+        let startupSpike = try runScript(
+            script,
+            arguments: [
+                startupSpikeCSV.path,
+                "--max-rss-kb", "400000",
+                "--max-startup-ms", "10000",
+                "--max-cpu-pct", "25",
+                "--max-cpu-initial-pct", "40",
+            ]
+        )
+        #expect(startupSpike.status == 0, Comment(rawValue: startupSpike.output))
+
+        let highSteadyCPUCSV = temporaryDirectory.appendingPathComponent("high-steady.csv")
+        try """
+        \(Self.profileCSVHeader)
+        quill-code-desktop-linux,gtk,gtk,native,1,2,3,10.0,30.0,ok
+
+        """.write(to: highSteadyCPUCSV, atomically: true, encoding: .utf8)
+
+        let highSteadyCPU = try runScript(
+            script,
+            arguments: [
+                highSteadyCPUCSV.path,
+                "--max-rss-kb", "400000",
+                "--max-startup-ms", "10000",
+                "--max-cpu-pct", "25",
+                "--max-cpu-initial-pct", "40",
+            ]
+        )
+        #expect(highSteadyCPU.status != 0)
+        #expect(highSteadyCPU.output.contains("cpu_pct_steady=30.0 max=25"))
+
+        let highInitialCPU = try runScript(
+            script,
+            arguments: [
+                startupSpikeCSV.path,
+                "--max-rss-kb", "400000",
+                "--max-startup-ms", "10000",
+                "--max-cpu-pct", "25",
+                "--max-cpu-initial-pct", "30",
+            ]
+        )
+        #expect(highInitialCPU.status != 0)
+        #expect(highInitialCPU.output.contains("cpu_pct_initial=30.6 max=30"))
+    }
+
     @Test("profile CSV runner expands canonical backend matrix")
     func profileCSVRunnerExpandsCanonicalBackendMatrix() throws {
         let root = try packageRoot()
@@ -1111,6 +1176,19 @@ struct LinuxBackendAppMatrixTests {
         fi
         if [[ "$backend" != "${QUILLUI_BACKEND:-}" ]]; then
           exit 44
+        fi
+        expected_facade=""
+        case "$product:$backend" in
+          quill-enchanted-linux:qt)
+            expected_facade="qt"
+            ;;
+          quill-enchanted-linux:gtk|quill-code-desktop-linux:gtk|quill-code-desktop-linux:qt)
+            expected_facade="gtk"
+            ;;
+        esac
+        if [[ "${QUILLUI_APP_BACKEND_FACADE:-}" != "$expected_facade" ]]; then
+          printf 'unexpected facade for %s/%s: %s expected %s\\n' "$product" "$backend" "${QUILLUI_APP_BACKEND_FACADE:-}" "$expected_facade" >&2
+          exit 45
         fi
         echo "$product,1,2,3,4.0,5.0,ok"
 
