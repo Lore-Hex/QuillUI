@@ -1,7 +1,7 @@
 /// Fires an action when the observed value changes between renders.
 ///
 /// The action fires during rendering when the current value differs
-/// from the value at the previous render. Uses a global counter-keyed
+/// from the value at the previous render. Uses a namespace + counter-keyed
 /// dictionary to persist previous values. The counter is reset at the
 /// start of each render pass by the ViewHost calling `resetOnChangeTracking()`.
 public struct OnChangeView<Content: View, V: Equatable>: View, PrimitiveView {
@@ -9,6 +9,12 @@ public struct OnChangeView<Content: View, V: Equatable>: View, PrimitiveView {
     public let content: Content
     public let value: V
     public let action: (V) -> Void
+
+    public init(content: Content, value: V, action: @escaping (V) -> Void) {
+        self.content = content
+        self.value = value
+        self.action = action
+    }
 
     public var body: Never { fatalError() }
 }
@@ -22,6 +28,48 @@ public struct OnChangeTwoArgView<Content: View, V: Equatable>: View, PrimitiveVi
     public let value: V
     public let action: (V, V) -> Void
 
+    public init(content: Content, value: V, action: @escaping (V, V) -> Void) {
+        self.content = content
+        self.value = value
+        self.action = action
+    }
+
+    public var body: Never { fatalError() }
+}
+
+/// `onChange(of:initial:)` is a distinct primitive so adding the newer SwiftUI
+/// overload does not change the stored layout of the original public view type.
+public struct InitialOnChangeView<Content: View, V: Equatable>: View, PrimitiveView {
+    public typealias Body = Never
+    public let content: Content
+    public let value: V
+    public let initial: Bool
+    public let action: (V) -> Void
+
+    public init(content: Content, value: V, initial: Bool, action: @escaping (V) -> Void) {
+        self.content = content
+        self.value = value
+        self.initial = initial
+        self.action = action
+    }
+
+    public var body: Never { fatalError() }
+}
+
+public struct InitialOnChangeTwoArgView<Content: View, V: Equatable>: View, PrimitiveView {
+    public typealias Body = Never
+    public let content: Content
+    public let value: V
+    public let initial: Bool
+    public let action: (V, V) -> Void
+
+    public init(content: Content, value: V, initial: Bool, action: @escaping (V, V) -> Void) {
+        self.content = content
+        self.value = value
+        self.initial = initial
+        self.action = action
+    }
+
     public var body: Never { fatalError() }
 }
 
@@ -30,6 +78,22 @@ extension View {
     /// Single-argument form — matches SwiftUI's pre-iOS-17 API.
     public func onChange<V: Equatable>(of value: V, perform action: @escaping (V) -> Void) -> OnChangeView<Self, V> {
         OnChangeView(content: self, value: value, action: action)
+    }
+
+    public func onChange<V: Equatable>(
+        of value: V,
+        initial: Bool,
+        _ action: @escaping () -> Void
+    ) -> InitialOnChangeView<Self, V> {
+        InitialOnChangeView(content: self, value: value, initial: initial) { _ in action() }
+    }
+
+    public func onChange<V: Equatable>(
+        of value: V,
+        initial: Bool,
+        _ action: @escaping (V) -> Void
+    ) -> InitialOnChangeView<Self, V> {
+        InitialOnChangeView(content: self, value: value, initial: initial, action: action)
     }
 
     /// Adds an action to perform when the given value changes.
@@ -48,6 +112,14 @@ extension View {
     ) -> OnChangeTwoArgView<Self, V> {
         OnChangeTwoArgView(content: self, value: value, action: action)
     }
+
+    public func onChange<V: Equatable>(
+        of value: V,
+        initial: Bool,
+        _ action: @escaping (V, V) -> Void
+    ) -> InitialOnChangeTwoArgView<Self, V> {
+        InitialOnChangeTwoArgView(content: self, value: value, initial: initial, action: action)
+    }
 }
 
 // MARK: - onChange value tracking
@@ -57,10 +129,15 @@ extension View {
 /// Not thread-safe — works for single-threaded rendering only.
 private var _onChangeCounter: Int = 0
 
-/// Global storage for previous onChange values, keyed by render-pass counter.
-/// Backends call `onChangeCheckAndFire` during rendering.
-/// Not per-host — shared across all hosts in the process.
-private var _onChangePreviousValues: [Int: Any] = [:]
+private struct OnChangeStorageKey: Hashable {
+    let namespace: String
+    let index: Int
+}
+
+/// Global storage for previous onChange values, keyed by backend-provided
+/// render namespace plus render-pass counter. Backends call
+/// `onChangeCheckAndFire` during rendering.
+private var _onChangePreviousValues: [OnChangeStorageKey: Any] = [:]
 
 /// Reset the onChange counter at the start of a render pass.
 /// Does NOT clear stored values — they persist across rebuilds.
@@ -78,17 +155,39 @@ public func clearOnChangeState() {
 /// Called by backend renderers for each OnChangeView encountered.
 /// Returns the current counter key (for testing).
 @discardableResult
-public func onChangeCheckAndFire<V: Equatable>(value: V, action: (V) -> Void) -> Int {
+public func onChangeCheckAndFire<V: Equatable>(
+    namespace: String = "default",
+    value: V,
+    action: (V) -> Void
+) -> Int {
+    onChangeCheckAndFire(
+        namespace: namespace,
+        value: value,
+        initial: false,
+        action: action
+    )
+}
+
+@discardableResult
+public func onChangeCheckAndFire<V: Equatable>(
+    namespace: String = "default",
+    value: V,
+    initial: Bool,
+    action: (V) -> Void
+) -> Int {
     let key = _onChangeCounter
     _onChangeCounter += 1
+    let storageKey = OnChangeStorageKey(namespace: namespace, index: key)
 
-    if let previous = _onChangePreviousValues[key] as? V {
+    if let previous = _onChangePreviousValues[storageKey] as? V {
         if previous != value {
             action(value)
         }
+    } else if initial {
+        action(value)
     }
     // Store current value for next render pass
-    _onChangePreviousValues[key] = value
+    _onChangePreviousValues[storageKey] = value
 
     return key
 }
@@ -100,18 +199,37 @@ public func onChangeCheckAndFire<V: Equatable>(value: V, action: (V) -> Void) ->
 /// render-pass reset contract.
 @discardableResult
 public func onChangeCheckAndFireTwoArg<V: Equatable>(
+    namespace: String = "default",
     value: V,
+    action: (V, V) -> Void
+) -> Int {
+    onChangeCheckAndFireTwoArg(
+        namespace: namespace,
+        value: value,
+        initial: false,
+        action: action
+    )
+}
+
+@discardableResult
+public func onChangeCheckAndFireTwoArg<V: Equatable>(
+    namespace: String = "default",
+    value: V,
+    initial: Bool,
     action: (V, V) -> Void
 ) -> Int {
     let key = _onChangeCounter
     _onChangeCounter += 1
+    let storageKey = OnChangeStorageKey(namespace: namespace, index: key)
 
-    if let previous = _onChangePreviousValues[key] as? V {
+    if let previous = _onChangePreviousValues[storageKey] as? V {
         if previous != value {
             action(previous, value)
         }
+    } else if initial {
+        action(value, value)
     }
-    _onChangePreviousValues[key] = value
+    _onChangePreviousValues[storageKey] = value
 
     return key
 }
