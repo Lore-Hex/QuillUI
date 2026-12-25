@@ -98,7 +98,7 @@ private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext
     host.installEffectiveEnvironment()
 
     // Phase 6+7: track which storages are read during initial body evaluation
-    beginDependencyTracking()
+    beginDependencyTracking(host: host)
     let childHwnd = host.buildBodyWithTracking(containerContext)
     if let tracking = endDependencyTracking() {
         host.lastReadSet = tracking.readSet
@@ -677,21 +677,39 @@ func winCurrentColorFill(nativeSlotID: Int) -> Win32ColorDescriptor? {
 
 func bindActionToCurrentEnvironment(_ action: @escaping () -> Void) -> () -> Void {
     let capturedEnvironment = getCurrentEnvironment()
+    let capturedPresentationDismissAction = swiftOpenUIResolvePresentationDismissAction(
+        in: capturedEnvironment
+    )
     return {
         let previousEnvironment = getCurrentEnvironment()
         setCurrentEnvironment(capturedEnvironment)
         defer { setCurrentEnvironment(previousEnvironment) }
-        action()
+        if let capturedPresentationDismissAction {
+            swiftOpenUIWithPresentationDismissAction(capturedPresentationDismissAction) {
+                action()
+            }
+        } else {
+            action()
+        }
     }
 }
 
 func bindActionToCurrentEnvironment<T>(_ action: @escaping (T) -> Void) -> (T) -> Void {
     let capturedEnvironment = getCurrentEnvironment()
+    let capturedPresentationDismissAction = swiftOpenUIResolvePresentationDismissAction(
+        in: capturedEnvironment
+    )
     return { value in
         let previousEnvironment = getCurrentEnvironment()
         setCurrentEnvironment(capturedEnvironment)
         defer { setCurrentEnvironment(previousEnvironment) }
-        action(value)
+        if let capturedPresentationDismissAction {
+            swiftOpenUIWithPresentationDismissAction(capturedPresentationDismissAction) {
+                action(value)
+            }
+        } else {
+            action(value)
+        }
     }
 }
 
@@ -2350,6 +2368,19 @@ extension FrameView: WinRenderable {
     }
 }
 
+extension ContainerRelativeFrameView: WinRenderable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        winRenderView(
+            content.frame(
+                maxWidth: axes.contains(.horizontal) ? .infinity : nil,
+                maxHeight: axes.contains(.vertical) ? .infinity : nil,
+                alignment: alignment
+            ),
+            in: context
+        )
+    }
+}
+
 class FrameLayoutInfo {
     let child: HWND
     let alignment: Alignment
@@ -2500,6 +2531,15 @@ extension ForegroundColorView: WinRenderable {
         SetWindowPos(child, nil, 0, 0, w, h, UINT(SWP_NOZORDER))
 
         return container
+    }
+}
+
+extension OptionalForegroundColorView: WinRenderable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        guard let color else {
+            return winRenderView(content, in: context)
+        }
+        return content.foregroundColor(color).winCreateWidget(in: context)
     }
 }
 
@@ -3546,6 +3586,27 @@ extension FrameView: WinDescribable {
     }
 }
 
+extension ContainerRelativeFrameView: WinDescribable {
+    public func winDescribeNode() -> Win32DescriptorNode {
+        Win32DescriptorNode(
+            kind: .frame,
+            typeName: String(describing: Self.self),
+            props: .frame(
+                Win32FrameDescriptor(
+                    width: nil,
+                    height: nil,
+                    minWidth: nil,
+                    minHeight: nil,
+                    maxWidth: axes.contains(.horizontal) ? .infinity : nil,
+                    maxHeight: axes.contains(.vertical) ? .infinity : nil,
+                    alignment: winAlignmentDescriptor(alignment)
+                )
+            ),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
 extension ForegroundColorView: WinDescribable {
     public func winDescribeNode() -> Win32DescriptorNode {
         Win32DescriptorNode(
@@ -3554,6 +3615,15 @@ extension ForegroundColorView: WinDescribable {
             props: .foregroundColor(winColorDescriptor(color)),
             children: [winDescribeView(content)]
         )
+    }
+}
+
+extension OptionalForegroundColorView: WinDescribable {
+    public func winDescribeNode() -> Win32DescriptorNode {
+        guard let color else {
+            return winDescribeView(content)
+        }
+        return winDescribeView(content.foregroundColor(color))
     }
 }
 
@@ -5458,7 +5528,7 @@ extension ToolbarView: WinRenderable {
             case .leading:
                 SetWindowPos(itemHwnd, nil, leadingX, 0, w, barH, UINT(SWP_NOZORDER))
                 leadingX += w + 4
-            case .trailing, .primaryAction:
+            case .center, .trailing, .primaryAction:
                 trailingRendered.append((hwnd: itemHwnd, width: w))
             }
         }
@@ -5498,7 +5568,7 @@ extension ToolbarView: WinRenderable {
             case .leading:
                 SetWindowPos(itemHwnd, nil, leadingX, 2, w, 24, UINT(SWP_NOZORDER))
                 leadingX += w + 4
-            case .trailing, .primaryAction:
+            case .center, .trailing, .primaryAction:
                 trailingItems.append((hwnd: itemHwnd, width: w))
             }
         }
@@ -5917,7 +5987,7 @@ private let datePickerNotifyProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
 extension LazyVStack: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Non-virtualized: render all items in a ScrollView + VStack
-        let vstack = VStack(spacing: 0) {
+        let vstack = VStack(alignment: alignment, spacing: spacing) {
             ForEach(0..<items.count) { i in contentBuilder(items[i]) }
         }
         let scrollView = ScrollView(.vertical) { vstack }
@@ -5927,7 +5997,7 @@ extension LazyVStack: WinRenderable {
 
 extension LazyHStack: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        let hstack = HStack(spacing: 0) {
+        let hstack = HStack(alignment: alignment, spacing: spacing) {
             ForEach(0..<items.count) { i in contentBuilder(items[i]) }
         }
         return winRenderView(hstack, in: context)
@@ -8377,6 +8447,20 @@ extension OnChangeView: WinRenderable {
 extension OnChangeTwoArgView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         onChangeCheckAndFireTwoArg(value: value, action: action)
+        return winRenderView(content, in: context)
+    }
+}
+
+extension InitialOnChangeView: WinRenderable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        onChangeCheckAndFire(value: value, initial: initial, action: action)
+        return winRenderView(content, in: context)
+    }
+}
+
+extension InitialOnChangeTwoArgView: WinRenderable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        onChangeCheckAndFireTwoArg(value: value, initial: initial, action: action)
         return winRenderView(content, in: context)
     }
 }
