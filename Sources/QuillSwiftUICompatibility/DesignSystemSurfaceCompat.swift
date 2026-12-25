@@ -2440,16 +2440,6 @@ public extension View {
         return AutocapitalizationView(content: self, autocapitalization: autocapitalization)
     }
 
-    @_disfavoredOverload
-    func onAppear(perform action: @escaping () -> Void) -> OnAppearView<Self> {
-        onAppear(action)
-    }
-
-    @_disfavoredOverload
-    func onDisappear(perform action: @escaping () -> Void) -> OnDisappearView<Self> {
-        onDisappear(action)
-    }
-
     func onReceive<Publisher>(
         _ publisher: Publisher,
         perform action: @escaping (Publisher.Output) -> Void

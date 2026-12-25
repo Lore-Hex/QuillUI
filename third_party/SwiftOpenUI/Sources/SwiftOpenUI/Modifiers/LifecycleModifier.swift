@@ -56,12 +56,12 @@ private final class TaskActionBox: @unchecked Sendable {
 
 extension View {
     /// Perform an action when the view appears.
-    public func onAppear(_ action: @escaping () -> Void) -> OnAppearView<Self> {
+    public func onAppear(perform action: @escaping () -> Void) -> OnAppearView<Self> {
         OnAppearView(content: self, action: action)
     }
 
     /// Perform an action when the view disappears.
-    public func onDisappear(_ action: @escaping () -> Void) -> OnDisappearView<Self> {
+    public func onDisappear(perform action: @escaping () -> Void) -> OnDisappearView<Self> {
         OnDisappearView(content: self, action: action)
     }
 
