@@ -1,4 +1,9 @@
-#if canImport(SwiftUI)
+#if os(macOS) || os(iOS) || os(visionOS)
+// Real Apple SwiftUI. NEVER gate this on canImport(SwiftUI): on Linux the
+// workspace BUILDS a module named SwiftUI (the shadow, which depends on
+// QuillUI), so the canImport probe loads it from the shared build dir —
+// a circular import that breaks the moment the shadow references C modules
+// (CGtk4) this target doesn't declare. os() gates express the real intent.
 import SwiftUI
 #else
 import SwiftOpenUI
@@ -8,6 +13,9 @@ import SwiftOpenUI
 import BackendGTK4
 import CGTK
 import QuillKit
+// `WindowGroup.defaultSize(width:height:)` is canonical in
+// QuillSwiftUICompatibility (used by `QuillAppWindow.scene` below).
+import QuillSwiftUICompatibility
 #endif
 
 /// Shared scene builder for QuillUI executable targets.
@@ -22,6 +30,9 @@ public enum QuillAppDefaultSizePolicy: Equatable, Sendable {
 }
 
 public enum QuillAppWindow {
+    // @MainActor: Scene is whole-protocol isolated (#512/#513), so WindowGroup
+    // construction is too; callers are App.body/Scene builders, already isolated.
+    @MainActor
     public static func scene<Content: View>(
         _ title: String,
         width: Double,

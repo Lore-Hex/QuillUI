@@ -1,5 +1,7 @@
+import Foundation
+
 /// A view that displays one or more lines of read-only text.
-public struct Text: View, PrimitiveView {
+public struct Text {
     public typealias Body = Never
 
     /// A styled span within a `Text` — text plus an optional color. Building a
@@ -23,8 +25,20 @@ public struct Text: View, PrimitiveView {
     public let content: String
 
     public init(_ content: String) {
-        self.content = content
-        self.runs = [Run(text: content)]
+        let resolved = quillResolveLocalizedString(content)
+        self.content = resolved
+        self.runs = [Run(text: resolved)]
+    }
+
+    public init(_ content: AttributedString) {
+        let resolved = String(content.characters)
+        self.content = resolved
+        self.runs = [Run(text: resolved)]
+    }
+
+    public init<T>(_ content: T) {
+        self.content = String(describing: content)
+        self.runs = [Run(text: self.content)]
     }
 
     /// Build a multi-color `Text` from styled runs. Additive — it does not
@@ -45,3 +59,10 @@ public struct Text: View, PrimitiveView {
         runs.count > 1 || runs.contains { $0.color != nil }
     }
 }
+
+// View conformance lives in an extension (Apple declares it the same
+// way for primitive value views): protocol-isolation inference applies
+// only to conformances declared on the type itself, so statics like
+// Color.accentColor stay nonisolated and remain usable as default
+// argument values in nonisolated app code (IceCubes ToastCenter).
+extension Text: View, PrimitiveView {}

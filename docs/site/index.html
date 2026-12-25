@@ -138,12 +138,21 @@
             <td>8</td>
         </tr>
         <tr>
+            <td><a href="#cloudkit">CloudKit</a></td>
+            <td>6</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>2</td>
+            <td>3</td>
+        </tr>
+        <tr>
             <td><a href="#appkit">AppKit</a></td>
             <td>92</td>
             <td>0</td>
             <td>21</td>
-            <td>36</td>
-            <td>20</td>
+            <td>37</td>
+            <td>19</td>
             <td>15</td>
         </tr>
         <tr>
@@ -166,12 +175,12 @@
         </tr>
         <tr>
             <td><a href="#authenticationservices">AuthenticationServices</a></td>
-            <td>5</td>
+            <td>6</td>
+            <td>0</td>
             <td>0</td>
             <td>0</td>
             <td>0</td>
             <td>1</td>
-            <td>3</td>
         </tr>
         <tr>
             <td><a href="#uniformtypeidentifiers">UniformTypeIdentifiers</a></td>
@@ -375,8 +384,8 @@
             <td><a href="#third-party-and-app-support-package-clones">Third-Party and App-Support Package Clones</a></td>
             <td>111</td>
             <td>1</td>
-            <td>48</td>
-            <td>13</td>
+            <td>49</td>
+            <td>12</td>
             <td>10</td>
             <td>11</td>
         </tr>
@@ -451,6 +460,7 @@
 <tr><td><code>UniformTypeIdentifiers</code></td><td>App-facing known extension lookup, conforming known extension lookup, common static types, local conformance checks, and preferred extension/MIME metadata for known identifiers.</td><td>Identifier parsing remains partial; system registry lookup, dynamic/exported/imported types, tag classes, synthesized dynamic identifiers for unknown extensions, and the full conformance graph need parity work.</td></tr>
 <tr><td><code>Network</code></td><td><code>IPv4Address</code>, <code>IPv6Address</code>, <code>NWPathMonitor</code> initial <code>currentPath</code> and pre-start <code>cancel()</code>, <code>NWPath.Status</code>, <code>NWPath.UnsatisfiedReason</code>, <code>NWPath.supportsIPv4</code>, <code>NWPath.supportsIPv6</code>, <code>NWPath.supportsDNS</code>, <code>NWPath.usesInterfaceType(_:)</code>, <code>NWInterface.InterfaceType</code>, <code>NWInterface</code> values returned by scoped address/host parsing, <code>NWEndpoint.Port</code> parsing/known constants/properties/debug text/equality/hash behavior, scoped and unscoped <code>NWEndpoint.Host.init(_:)</code> classification/description/equality/hash behavior, common <code>NWEndpoint</code> host-port/service/Unix path value descriptions, equality, hashing, <code>NWError.posix(_:)</code>, <code>.dns(_:)</code>, <code>.tls(_:)</code>, equality, debug/describing/reflecting/localized text, <code>NWProtocolTCP.Options</code> constructor/default/getter/setter surface, <code>NWProtocolUDP.Options.preferNoChecksum</code>, <code>NWProtocolTLS.Options</code>, <code>NWProtocolOptions</code>, <code>NWParameters.defaultProtocolStack</code>, <code>NWParameters.ProtocolStack</code>, <code>NWProtocolIP.Options</code>, IP option enums, <code>NWParameters.tcp</code>, <code>.udp</code>, <code>.tls</code>, <code>.dtls</code>, <code>NWParameters.init(tls:tcp:)</code>, <code>init(dtls:udp:)</code>, <code>NWParameters.Attribution</code>, <code>ExpiredDNSBehavior</code>, <code>MultipathServiceType</code>, <code>ServiceClass</code>, parameter policy setters/defaults, and <code>NWParameters</code> debug/string text now have Apple-checked <code>Parity</code> rows for current tested contracts. <code>NWPathMonitor.start(queue:)</code> is <code>Usable</code> for a Linux one-shot current-interface snapshot. <code>NetworkPathInterfaceParityTests</code> pins the path monitor pre-start state, pre-start cancel state, path helper-query results, path/interface enum string, resolved scoped interface value, Linux start snapshot consistency, equality, and hash contracts. <code>NetworkIPAddressParityTests</code> captures the IPv4/IPv6 parser, legacy IPv4 single-component wrapping, dotted octal/hex IPv4 edge cases, data length, classifier-boundary, multicast-scope, IPv4 mapping, empty/unresolved IPv6 scope fallback, string, debug-output, address equality/hash, and <code>IPv6Address.Scope</code> raw-value edge matrix observed on Apple Network. <code>NetworkEndpointPortParityTests</code> now covers port parser, constant, equality, and hash semantics. <code>NetworkEndpointHostParityTests</code> now covers scoped parsed-to-direct host equality/hash, empty/unresolved/malformed scope fallback classification, scoped host-port endpoint equality/hash, and endpoint value text. <code>NetworkErrorParityTests</code> covers <code>NWError</code> Sendable/Equatable value surface, Darwin POSIX payload text for common network failures, DNS/TLS payload text, Apple localizedDescription formatting, and the intentionally non-Hashable protocol shape. <code>NetworkParametersParityTests</code> covers parameter and protocol option constructor/value text, TCP Bool/Int option defaults and setters, UDP checksum-preference defaults and setters, fresh reference identity, Sendable surface, protocol-stack/default-stack/IP option value surfaces, policy enum text, defaults, setter normalization, local endpoint debug formatting, and Apple-matched traffic/multipath/proxy/DNSSEC debug segments.</td><td>Continuous live path monitoring, exact Apple path/DNS policy flags, synthetic constructed interfaces, connections, listeners, DNS/TLS transport behavior, UDP/TCP socket behavior, IP packet/socket option effects, and NetworkExtension VPN behavior are incomplete or fallback-only.</td></tr>
 <tr><td><code>NetworkExtension</code></td><td>None yet beyond compile/fallback shapes.</td><td>Packet flow, VPN lifecycle, tunnel routing, provider hosting, and real tunnel settings are incomplete.</td></tr>
+<tr><td><code>CloudKit</code></td><td><code>import CloudKit</code>, <code>CKContainer.default()</code>, <code>CKContainer.accountStatus</code>, <code>CKDatabase.save</code>, <code>fetch</code>, <code>delete</code>, <code>perform</code>, <code>CKRecord</code>, record zones, queries, subscriptions, account status, and common error codes compile with explicit unavailable diagnostics.</td><td>No iCloud account integration, entitlements, CloudKit Web Services authentication, sync, server change tokens, push subscriptions, conflict resolution, or production OpenCloudKit adapter is wired yet.</td></tr>
 <tr><td><code>CoreGraphics</code></td><td>None yet beyond compile/fallback shapes.</td><td>Event sources, key state, keyboard events, event posting, pointer events, event taps, and drawing APIs beyond shared geometry are incomplete.</td></tr>
 <tr><td><code>Security</code></td><td><code>SecRandomCopyBytes</code>, process-local <code>SecKeyCreateWithData</code>, <code>SecKeyCreateRandomKey</code>, <code>SecKeyGeneratePair</code>, <code>SecKeyCopyPublicKey</code>, <code>SecKeyGetBlockSize</code>, <code>SecKeyCopyAttributes</code>, <code>SecKeyCopyExternalRepresentation</code>, metadata-gated <code>SecKeyIsAlgorithmSupported</code>, deterministic ECDSA message/digest <code>SecKeyCreateSignature</code> and <code>SecKeyVerifySignature</code> compatibility, deterministic symmetric ECDH <code>SecKeyCopyKeyExchangeResult</code> compatibility, key-exchange parameter constants, synthesized <code>SecKey</code> references, <code>SecItemAdd</code>, <code>SecItemCopyMatching</code>, <code>SecItemUpdate</code>, <code>SecItemDelete</code> generic-password, internet-password, and key-class rows, persistent-reference returns/lookups/deletes, access-control metadata, authentication/use query controls, access-group namespace filters, synchronizable filters, <code>kSecAttrSynchronizableAny</code>, server/security-domain/protocol/authentication/port/path endpoint identity, key-item application-tag/application-label/key-class/key-type/key-size/capability metadata, and current keychain constants.</td><td>Native secure keychain persistence/access-control enforcement, OS-enforced keychain sharing, real keychain synchronization, cross-process lookup, native key validation/handles, native cryptographic key generation, cryptographically valid sign/verify, native/cryptographically valid key agreement, Secure Enclave behavior, certificate parsing, policy evaluation, platform trust store, and Secure Transport parity are incomplete.</td></tr>
 <tr><td><code>AVFoundation</code> / <code>AVKit</code></td><td>Speech synthesis lifecycle callback fallback.</td><td>Audio session, playback, audio engine graph processing, taps, buffers, formats, video rendering, media decoding, capture, and real media I/O are incomplete.</td></tr>
@@ -529,6 +539,27 @@
 <tr><td>Migrations, relationships, undo, CloudKit, rich schema constraints, full predicate lowering</td><td>Incomplete</td><td>Required for SwiftData Parity.</td></tr>
 </table>
 <br>
+<h2 id="cloudkit">CloudKit</h2>
+<br>
+<p>The Linux <code>CloudKit</code> product is a QuillUI shim that exposes common</p>
+<p>CloudKit-shaped types while every networked operation reports unavailable.</p>
+<p>OpenCloudKit (<code>https://github.com/cocologics/OpenCloudKit</code>) is the documented</p>
+<p>candidate backend because it is an MIT Swift wrapper around CloudKit Web</p>
+<p>Services with a Linux OpenSSL dependency path. QuillUI does not link it by</p>
+<p>default yet; the next implementation step is an adapter that maps</p>
+<p><code>CKContainer</code>/<code>CKDatabase</code> calls to OpenCloudKit after configuration and</p>
+<p>authentication are represented in QuillKit.</p>
+<br>
+<table>
+<tr><th>API or function</th><th>Linux status</th><th>Notes</th></tr>
+<tr><td><code>import CloudKit</code></td><td>Compile-only</td><td>Linux product resolves to <code>Sources/AppleFrameworkShims/CloudKit</code>.</td></tr>
+<tr><td><code>CKContainer.default()</code> / <code>CKContainer(identifier:)</code></td><td>Compile-only</td><td>Creates local container objects with public/private/shared database handles.</td></tr>
+<tr><td><code>CKContainer.accountStatus(completionHandler:)</code></td><td>Fallback</td><td>Returns <code>.couldNotDetermine</code> with <code>CKError(.serviceUnavailable)</code> and records an OpenCloudKit diagnostic.</td></tr>
+<tr><td><code>CKDatabase.save</code>, <code>fetch</code>, <code>delete</code>, <code>perform</code>, subscription save</td><td>Fallback</td><td>Completion handlers are called synchronously with <code>CKError(.serviceUnavailable)</code>.</td></tr>
+<tr><td><code>CKRecord</code>, <code>CKRecord.ID</code>, <code>CKRecordZone.ID</code>, <code>CKAsset</code>, <code>CKQuery</code>, subscriptions</td><td>Compile-only</td><td>Value surface for app source compatibility; no remote persistence yet.</td></tr>
+<tr><td>iCloud account, entitlements, CloudKit Web Services auth, sync, push, conflicts</td><td>Incomplete</td><td>Requires the OpenCloudKit adapter and app-configurable credentials.</td></tr>
+</table>
+<br>
 <h2 id="appkit">AppKit</h2>
 <br>
 <p>The Linux <code>AppKit</code> product is backed by <code>QuillAppKit</code>. It is the broadest</p>
@@ -558,7 +589,7 @@
 <tr><td><code>NSView.layoutSubtreeIfNeeded()</code> / display invalidation calls</td><td>Fallback</td><td>Marks simple flags; no native layout/render pass.</td></tr>
 <tr><td><code>NSView.convert(_:from:)</code> / <code>convert(_:to:)</code></td><td>Partial</td><td>Basic coordinate conversion only.</td></tr>
 <tr><td><code>NSView.hitTest(_:)</code></td><td>Partial</td><td>In-memory bounds/subview hit testing.</td></tr>
-<tr><td><code>NSView.addTrackingArea(_:)</code> / <code>removeTrackingArea(_:)</code></td><td>Partial</td><td>Tracks registered areas without native event delivery.</td></tr>
+<tr><td><code>NSView.addTrackingArea(_:)</code> / <code>removeTrackingArea(_:)</code></td><td>Partial</td><td>Tracks registered areas; GTK custom NSView hosts now synthesize pointer motion, cursor rect updates, primary click/drag, and scroll-wheel delivery for hosted AppKit views.</td></tr>
 <tr><td><code>NSViewController.loadView()</code> / lifecycle hooks</td><td>Fallback</td><td>Hook shape exists; no platform lifecycle.</td></tr>
 <tr><td><code>NSViewController.addChild(_:)</code> / <code>removeFromParent()</code></td><td>Usable</td><td>Maintains child relationships.</td></tr>
 <tr><td><code>NSViewController.presentAsSheet(_:)</code> / <code>presentAsModalWindow(_:)</code> / <code>dismiss(_:)</code></td><td>Fallback</td><td>Presentation state only.</td></tr>
@@ -576,7 +607,7 @@
 <tr><td><code>NSApplication.shared</code></td><td>Usable</td><td>Singleton app object.</td></tr>
 <tr><td><code>NSApplication.setActivationPolicy(_:)</code> / <code>activate(...)</code> / <code>deactivate()</code></td><td>Fallback</td><td>Records state only.</td></tr>
 <tr><td><code>NSApplication.run()</code> / <code>stop(_:)</code></td><td>Fallback</td><td>Hook/no-op loop, not a native event loop.</td></tr>
-<tr><td><code>NSApplication.sendEvent(_:)</code> / <code>nextEvent(...)</code></td><td>Compile-only</td><td>Event dispatch is incomplete.</td></tr>
+<tr><td><code>NSApplication.sendEvent(_:)</code> / <code>nextEvent(...)</code></td><td>Partial</td><td>Common synthetic AppKit events can be dispatched through compatibility surfaces; no native AppKit event queue parity.</td></tr>
 <tr><td><code>NSApplication.beginModalSession(...)</code>, <code>runModal(...)</code>, sheet helpers</td><td>Fallback</td><td>Modal state only.</td></tr>
 <tr><td><code>NSApplication.sendAction(...)</code></td><td>Partial</td><td>Basic target/action bridge only.</td></tr>
 <tr><td><code>NSDockTile.display()</code></td><td>Compile-only</td><td>No-op.</td></tr>
@@ -590,12 +621,12 @@
 <tr><td><code>NSWorkspace.selectFile</code>, <code>activateFileViewerSelecting</code></td><td>Fallback</td><td>Opens containing directories through <code>xdg-open</code> when a Linux desktop session is available; records diagnostics and no-ops in headless environments.</td></tr>
 <tr><td><code>NSWorkspace.icon(forFile:)</code>, <code>icon(forContentType:)</code></td><td>Fallback</td><td>Returns deterministic 32x32 placeholders with diagnostics; desktop icon lookup is not implemented yet.</td></tr>
 <tr><td><code>NSWorkspace.urlForApplication(...)</code></td><td>Partial</td><td>Uses <code>xdg-mime</code> plus XDG application directories for existing <code>.desktop</code> files; bundle identifiers only resolve when they already map to a Linux desktop entry.</td></tr>
-<tr><td><code>NSCursor.push()</code> / <code>pop()</code> / <code>set()</code> / hide helpers</td><td>Compile-only</td><td>No native cursor effects.</td></tr>
+<tr><td><code>NSCursor.push()</code> / <code>pop()</code> / <code>set()</code> / hide helpers</td><td>Partial</td><td>Tracks current cursor state; GTK custom NSView hosts apply cursor rects for common AppKit cursors. Hide helpers are no-ops.</td></tr>
 <tr><td><code>NSMenu.addItem(_:)</code>, <code>insertItem</code>, <code>removeItem</code>, <code>item(at:)</code></td><td>Usable</td><td>In-memory menu model.</td></tr>
 <tr><td><code>NSMenu.popUp(...)</code>, <code>update()</code>, <code>cancelTracking()</code></td><td>Fallback</td><td>No native menu display.</td></tr>
 <tr><td><code>NSMenuItem.init(...)</code> / <code>separator()</code></td><td>Usable</td><td>Stores title/action/key equivalent metadata.</td></tr>
 <tr><td><code>NSToolbar.insertItem(withItemIdentifier:at:)</code> / <code>removeItem(at:)</code> / <code>validateVisibleItems()</code></td><td>Partial</td><td>In-memory toolbar item list only.</td></tr>
-<tr><td><code>NSAlert.addButton(withTitle:)</code>, <code>runModal()</code>, <code>beginSheetModal(...)</code></td><td>Fallback</td><td>Deterministic modal response, no native dialog.</td></tr>
+<tr><td><code>NSAlert.addButton(withTitle:)</code>, <code>runModal()</code>, <code>beginSheetModal(...)</code></td><td>Partial</td><td>Deterministic headless response plus GTK-backed modal presenter with button responses and accessory text-field capture.</td></tr>
 <tr><td><code>NSSavePanel.runModal()</code> / <code>begin(...)</code> / <code>beginSheetModal(...)</code></td><td>Fallback</td><td>Returns <code>.OK</code> and completes synchronously; real file dialog is incomplete.</td></tr>
 <tr><td><code>NSOpenPanel</code> configuration / <code>runModal()</code> / <code>begin(...)</code> / <code>beginSheetModal(...)</code></td><td>Fallback</td><td>Stores picker configuration and deterministically returns <code>.cancel</code>; no native dialog or user selection yet.</td></tr>
 <tr><td><code>NSScrollView</code> document-view helpers and <code>flashScrollers()</code></td><td>Partial</td><td>Stores document view; no native scrolling.</td></tr>
@@ -662,7 +693,7 @@
 <tr><td><code>UIPasteboard.general</code> string/data helpers</td><td>Partial</td><td>In-memory pasteboard bridge.</td></tr>
 <tr><td><code>UIControl.setTitle(_:for:)</code> and value/action helpers</td><td>Compile-only</td><td>Property shape only.</td></tr>
 <tr><td><code>UIImageView</code>, <code>UILabel</code>, <code>UIKeyCommand</code> initializers</td><td>Compile-only</td><td>Source compatibility only.</td></tr>
-<tr><td><code>UNUserNotificationCenter.requestAuthorization(...)</code></td><td>Partial</td><td>Routes through <code>QuillNotificationService</code>; authorization status is configurable and process-local.</td></tr>
+<tr><td><code>UNUserNotificationCenter.requestAuthorization(...)</code>, <code>notificationSettings()</code></td><td>Partial</td><td>Routes through <code>QuillNotificationService</code>; authorization status is configurable and process-local.</td></tr>
 <tr><td><code>UNUserNotificationCenter.setNotificationCategories</code>, <code>add</code>, delivered/pending request lists, removal helpers</td><td>Partial</td><td>Tracks categories, immediate deliveries, scheduled pending requests, and removals in memory; no native desktop notification is presented yet.</td></tr>
 <tr><td>UIKit layout engine, rendering, event delivery, accessibility, text input, collection/table data-source parity</td><td>Incomplete</td><td>Required for UIKit Parity.</td></tr>
 </table>
@@ -690,16 +721,17 @@
 <br>
 <h2 id="authenticationservices">AuthenticationServices</h2>
 <br>
-<p>The Linux <code>AuthenticationServices</code> product re-exports <code>QuillShims</code>; the usable</p>
-<p>subset lives in <code>QuillUIKit</code>.</p>
+<p>The Linux <code>AuthenticationServices</code> product provides the shared web-auth session</p>
+<p>surface used by SwiftUI's <code>webAuthenticationSession</code> environment action.</p>
 <br>
 <table>
 <tr><th>API or function</th><th>Linux status</th><th>Notes</th></tr>
-<tr><td><code>ASWebAuthenticationSession.init(url:callbackURLScheme:completionHandler:)</code></td><td>Compile-only</td><td>Stores shape only; callback is not driven by a browser flow.</td></tr>
-<tr><td><code>ASWebAuthenticationSession.start()</code></td><td>Fallback</td><td>Returns true without performing authentication.</td></tr>
-<tr><td><code>ASWebAuthenticationSession.cancel()</code></td><td>Compile-only</td><td>No-op.</td></tr>
+<tr><td><code>ASWebAuthenticationSession.init(url:callbackURLScheme:completionHandler:)</code></td><td>Partial-real</td><td>Stores the authorization URL, callback scheme, and completion handler.</td></tr>
+<tr><td><code>ASWebAuthenticationSession.start()</code></td><td>Partial-real</td><td>Opens the authorization URL through QuillKit's shared Linux URL opener and keeps the session active for callback delivery.</td></tr>
+<tr><td><code>ASWebAuthenticationSession.cancel()</code></td><td>Partial-real</td><td>Completes active sessions with <code>canceledLogin</code>.</td></tr>
+<tr><td><code>ASWebAuthenticationSession.handleCallbackURL(_:)</code></td><td>Partial-real</td><td>QuillUI Linux extension that lets desktop URL-scheme plumbing or tests deliver OAuth callback URLs to the active session.</td></tr>
 <tr><td><code>ASWebAuthenticationPresentationContextProviding.presentationAnchor(for:)</code></td><td>Compile-only</td><td>Protocol shape only.</td></tr>
-<tr><td>Real browser authentication, callback URL handling, secure session storage</td><td>Incomplete</td><td>Required for AuthenticationServices Parity.</td></tr>
+<tr><td>Desktop URL-scheme registration and secure session storage</td><td>Incomplete</td><td>Required for full AuthenticationServices parity.</td></tr>
 </table>
 <br>
 <h2 id="uniformtypeidentifiers">UniformTypeIdentifiers</h2>
@@ -773,12 +805,13 @@
 <br>
 <table>
 <tr><th>API or function</th><th>Linux status</th><th>Notes</th></tr>
+<tr><td><code>CGContext</code> geometry, bitmap drawing, blend/shadow/layer state, and Cairo path/state forwarding</td><td>Usable</td><td>Focused coverage for SceneKit/CoreGraphics interop and custom-view drawing; not full CoreGraphics parity.</td></tr>
 <tr><td><code>CGEventSource.init?(stateID:)</code></td><td>Compile-only</td><td>Source object shape only.</td></tr>
 <tr><td><code>CGEventSource.keyState(_:key:)</code></td><td>Fallback</td><td>Records diagnostic and returns false.</td></tr>
 <tr><td><code>CGEvent.init?(keyboardEventSource:virtualKey:keyDown:)</code></td><td>Compile-only</td><td>Event object shape only.</td></tr>
 <tr><td><code>CGEvent.post(tap:)</code></td><td>Fallback</td><td>Records diagnostic, no synthetic input.</td></tr>
 <tr><td><code>CGEvent.keyboardSetUnicodeString(stringLength:unicodeString:)</code></td><td>Compile-only</td><td>No-op.</td></tr>
-<tr><td>Real event taps, keyboard state, pointer events, drawing APIs beyond imported Foundation/CoreFoundation geometry</td><td>Incomplete</td><td>Required for CoreGraphics Parity.</td></tr>
+<tr><td>Real event taps, keyboard state, pointer events, and broad drawing APIs beyond the focused bitmap/Cairo drawing surface</td><td>Incomplete</td><td>Required for CoreGraphics Parity.</td></tr>
 </table>
 <br>
 <h2 id="security">Security</h2>

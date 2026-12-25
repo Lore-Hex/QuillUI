@@ -37,6 +37,7 @@ public struct QuillGenericQtAppSnapshot: Codable, Sendable {
     public var noticeTitle: String
     public var noticeBody: String
     public var noticeActionTitle: String
+    public var chatBehavior: ChatBehavior
     public var style: Style
 
     public enum Presentation: String, Codable, Sendable {
@@ -142,6 +143,41 @@ public struct QuillGenericQtAppSnapshot: Codable, Sendable {
         public init(title: String, systemImage: String = "") {
             self.title = title
             self.systemImage = systemImage
+        }
+    }
+
+    public struct ChatBehavior: Codable, Sendable {
+        public var selectedModelName: String
+        public var modelMenuNames: [String]
+        public var fallbackAssistantReply: String
+        public var promptResponses: [PromptResponse]
+
+        public init(
+            selectedModelName: String = "llava:latest",
+            modelMenuNames: [String] = ["llava:latest"],
+            fallbackAssistantReply: String = "I can help with that. Here is a concise first draft.",
+            promptResponses: [PromptResponse] = []
+        ) {
+            self.selectedModelName = selectedModelName
+            self.modelMenuNames = modelMenuNames
+            self.fallbackAssistantReply = fallbackAssistantReply
+            self.promptResponses = promptResponses
+        }
+    }
+
+    public struct PromptResponse: Codable, Sendable {
+        public var exactTitle: String
+        public var contains: String
+        public var assistantBody: String
+
+        public init(
+            exactTitle: String = "",
+            contains: String = "",
+            assistantBody: String
+        ) {
+            self.exactTitle = exactTitle
+            self.contains = contains
+            self.assistantBody = assistantBody
         }
     }
 
@@ -874,6 +910,7 @@ public struct QuillGenericQtAppSnapshot: Codable, Sendable {
         noticeTitle: String = "",
         noticeBody: String = "",
         noticeActionTitle: String = "",
+        chatBehavior: ChatBehavior = .init(),
         style: Style = .desktop
     ) {
         self.windowTitle = windowTitle
@@ -906,6 +943,7 @@ public struct QuillGenericQtAppSnapshot: Codable, Sendable {
         self.noticeTitle = noticeTitle
         self.noticeBody = noticeBody
         self.noticeActionTitle = noticeActionTitle
+        self.chatBehavior = chatBehavior
         self.style = style
     }
 
@@ -940,6 +978,7 @@ public struct QuillGenericQtAppSnapshot: Codable, Sendable {
         case noticeTitle
         case noticeBody
         case noticeActionTitle
+        case chatBehavior
         case style
     }
 
@@ -981,6 +1020,7 @@ public struct QuillGenericQtAppSnapshot: Codable, Sendable {
             noticeTitle: try container.decodeIfPresent(String.self, forKey: .noticeTitle) ?? "",
             noticeBody: try container.decodeIfPresent(String.self, forKey: .noticeBody) ?? "",
             noticeActionTitle: try container.decodeIfPresent(String.self, forKey: .noticeActionTitle) ?? "",
+            chatBehavior: try container.decodeIfPresent(ChatBehavior.self, forKey: .chatBehavior) ?? .init(),
             style: try container.decodeIfPresent(Style.self, forKey: .style) ?? .desktop
         )
     }
@@ -1005,6 +1045,37 @@ private enum QuillGenericQtSelectionEnvironment {
 }
 
 public enum QuillGenericQtAppCatalog {
+    private static var longTranscriptMessages: [QuillGenericQtAppSnapshot.Message] {
+        var messages: [QuillGenericQtAppSnapshot.Message] = []
+        for index in 1...18 {
+            messages.append(
+                .init(
+                    sender: "user",
+                    body: "Long transcript prompt \(index): please keep the answer concise."
+                )
+            )
+            messages.append(
+                .init(
+                    sender: "assistant",
+                    body: "Long transcript reply \(index): this is enough content to make the chat scroll."
+                )
+            )
+        }
+        messages.append(
+            .init(
+                sender: "user",
+                body: "Final user check: bottom scroll target visible near the composer."
+            )
+        )
+        messages.append(
+            .init(
+                sender: "assistant",
+                body: "Final answer: bottom scroll target is visible near the composer. This intentionally long final response gives the Linux visual smoke test a dense left-aligned bottom marker after ScrollViewReader scrolls to the newest message."
+            )
+        )
+        return messages
+    }
+
     public static let quillChat = QuillGenericQtAppSnapshot(
         windowTitle: "Quill Chat",
         defaultWidth: 1120,
@@ -1139,12 +1210,49 @@ public enum QuillGenericQtAppCatalog {
                 title: "Give me phrases to learn in a new la...",
                 subtitle: "",
                 badge: "7 days ago",
-                height: 82
+                height: 82,
+                detailSubtitle: "Long transcript scroll test.",
+                messages: longTranscriptMessages
             ),
             .init(
                 title: "How to center div in HTML?",
                 subtitle: "",
-                height: 50
+                height: 50,
+                messages: [
+                    .init(sender: "user", body: "How to center div in HTML?"),
+                    .init(
+                        sender: "assistant",
+                        body: """
+                        Use **flexbox**: set `display` to `flex`, then align-items and justify-content to center.
+
+                        ```css
+                        .parent {
+                          display: flex;
+                          align-items: center;
+                          justify-content: center;
+                        }
+                        ```
+
+                        | Property | Value |
+                        | --- | --- |
+                        | display | `flex` |
+                        | align-items | `center` |
+                        | justify-content | `center` |
+
+                        > This keeps the child centered in both axes.
+
+                        - Give the parent a height.
+                        - Put the content inside one child element.
+                        """
+                    )
+                ]
+            ),
+            .init(
+                title: "Long transcript scroll test",
+                subtitle: "",
+                height: 50,
+                detailSubtitle: "Dense transcript used for bottom-scroll parity.",
+                messages: longTranscriptMessages
             )
         ],
         sections: [
@@ -1167,6 +1275,20 @@ public enum QuillGenericQtAppCatalog {
         noticeTitle: "Quill is unreachable.",
         noticeBody: "Plug Quill back in if it's unplugged, or go to Settings and update your Quill API endpoint.",
         noticeActionTitle: EnchantedCopy.settingsTitle,
+        chatBehavior: .init(
+            selectedModelName: "llava:latest",
+            modelMenuNames: [
+                "llava:latest",
+                "mistral-7b-reference-linux-picker:latest"
+            ],
+            fallbackAssistantReply: "I can help with that. Here is a concise first draft.",
+            promptResponses: [
+                .init(
+                    contains: "center div",
+                    assistantBody: "Use **flexbox**: set display to flex, then align-items and justify-content to center."
+                )
+            ]
+        ),
         style: .enchanted
     )
 
@@ -1524,6 +1646,50 @@ public enum QuillGenericQtAppCatalog {
         sections: [
             .init(title: "Transport controls", body: "The player exposes a steady hierarchy for playback state, duration, and metadata."),
             .init(title: "Playlist", body: "Playlist rows keep titles, durations, codecs, and selected-state detail easy to compare.")
+        ]
+    )
+
+    public static let solderScope = QuillGenericQtAppSnapshot(
+        windowTitle: "SolderScope",
+        minimumWidth: 960,
+        minimumHeight: 600,
+        defaultWidth: 1280,
+        defaultHeight: 720,
+        sidebarTitle: "SolderScope",
+        sidebarSubtitle: "USB microscope viewer",
+        primaryActionTitle: "Snapshot",
+        secondaryActionTitle: "Record",
+        listTitle: "Cameras",
+        status: "No camera connected",
+        selectedIndex: 0,
+        selectedIndexEnvironmentKeys: QuillGenericQtSelectionEnvironment.appSpecific(),
+        detailTitle: "Viewport",
+        detailSubtitle: "Live microscope viewport with zoom, calibration, and capture controls.",
+        items: [
+            .init(
+                title: "USB 2.0 Camera",
+                subtitle: "1600x1200 YUYV",
+                badge: "25 fps",
+                detailSubtitle: "Live viewport with the floating tool pill (zoom, scale bar, flip, rotate).",
+                sections: [
+                    .init(title: "View controls", body: "Zoom 1-8x, flip horizontal/vertical, rotate in 90-degree steps; the status HUD keeps FPS, resolution, and zoom visible."),
+                    .init(title: "Capture", body: "Snapshot writes PNG; recording encodes H.264 into .mov via the AVAssetWriter surface.")
+                ]
+            ),
+            .init(
+                title: "No camera",
+                subtitle: "Connect a USB microscope to begin",
+                badge: "idle",
+                detailSubtitle: "Empty state matching the GTK and macOS renders.",
+                sections: [
+                    .init(title: "Discovery", body: "Cameras enumerate from /dev/video*; YUYV-capable devices negotiate automatically on start."),
+                    .init(title: "Calibration", body: "Draw a line over a feature of known length to set microns-per-pixel; the scale bar tracks zoom.")
+                ]
+            )
+        ],
+        sections: [
+            .init(title: "Toolbar", body: "A floating pill keeps camera picker, zoom, scale bar, flip/rotate, pause, snapshot, and record in one row."),
+            .init(title: "Status", body: "FPS, capture resolution, and zoom factor stay pinned to the lower-right corner of the viewport.")
         ]
     )
 }

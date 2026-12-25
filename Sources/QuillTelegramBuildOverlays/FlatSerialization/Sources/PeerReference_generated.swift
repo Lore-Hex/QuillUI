@@ -190,4 +190,3 @@ public struct TelegramCore_PeerReference: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

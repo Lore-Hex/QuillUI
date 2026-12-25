@@ -10,7 +10,7 @@
 // MARK: - Generation tracking
 
 /// Protocol for storages that track a mutation generation counter.
-/// Both StateStorage and PublishedStorage conform.
+/// StateStorage and the observable-object storages conform.
 public protocol GenerationTracked: AnyObject {
     var generation: UInt64 { get }
 }
@@ -51,17 +51,26 @@ public func inputsUnchanged(snapshot: [StorageSnapshot]) -> Bool {
 private struct TrackingSession {
     var readSet: Set<ObjectIdentifier> = []
     var snapshots: [StorageSnapshot] = []
+    weak var host: AnyViewHost?
 }
 
 /// Stack of tracking sessions for nested stateful host renders.
 private var _trackingStack: [TrackingSession] = []
 
 /// Begin tracking reads. Call before body evaluation.
-public func beginDependencyTracking() {
-    _trackingStack.append(TrackingSession())
+public func beginDependencyTracking(host: AnyViewHost? = nil) {
+    _trackingStack.append(TrackingSession(host: host))
 }
 
-/// Record a storage read. Called from StateStorage/PublishedStorage value getters.
+/// The host currently evaluating a dependency-tracked body, if any.
+/// Observable environment-object compatibility uses this to schedule the
+/// same host when an injected `ObservableObject` publishes a change.
+public func currentDependencyTrackingHost() -> AnyViewHost? {
+    _trackingStack.last?.host
+}
+
+/// Record a storage read. Called from StateStorage value getters and the
+/// observable-object storage accessors.
 /// Captures both the ObjectIdentifier (Phase 6) and generation snapshot (Phase 7).
 public func recordDependencyRead(_ storage: AnyObject) {
     guard !_trackingStack.isEmpty else { return }

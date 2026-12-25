@@ -1,86 +1,176 @@
 import Foundation
+#if canImport(Combine) && !os(Linux)
+import Combine
+#else
+import OpenCombine
+#endif
 
-// MARK: - ObservableObject
+// MARK: - ObservableObject / @Published
 
-/// A class whose published properties trigger view re-renders.
-public protocol ObservableObject: AnyObject {}
+// These ARE Combine's pair (real Combine on Apple platforms, OpenCombine on
+// Linux/Web) — exactly as in Apple's stack, where ObservableObject/Published
+// live in Combine and SwiftUI re-exports them. SwiftOpenUI used to declare
+// its own Mirror-wired clones, which:
+//   * made `Published`/`ObservableObject` ambiguous in any file importing
+//     both SwiftUI and Combine (i.e. most real view-model files) — the
+//     long-documented clash in docs/issues/observable-namespace-conflict.md,
+//   * broke `$property` (no projectedValue, so Combine pipelines like
+//     `manager.$cameras.receive(on:).assign(to: &$cameras)` could not
+//     compile), and
+//   * split the ecosystem into two incompatible observable worlds.
+//
+// One canonical pair fixes all three. Re-render wiring now subscribes to
+// `objectWillChange` (Apple's own change-notification granularity) instead
+// of Mirror-walking for the old `AnyPublishedProvider`; the storages below
+// stay `GenerationTracked` so Phase 6/7 dependency gating still proves
+// "nothing I read has changed" before skipping a rebuild.
+#if canImport(Combine) && !os(Linux)
+public typealias ObservableObject = Combine.ObservableObject
+public typealias Published = Combine.Published
+public typealias ObservableObjectPublisher = Combine.ObservableObjectPublisher
+#else
+public typealias ObservableObject = OpenCombine.ObservableObject
+public typealias Published = OpenCombine.Published
+public typealias ObservableObjectPublisher = OpenCombine.ObservableObjectPublisher
+#endif
 
-// MARK: - @Published
-
-/// Protocol for type-erased access to PublishedStorage.
-public protocol AnyPublishedProvider {
-    var anyPublished: AnyPublishedStorage { get }
+/// Subscribe to an object's `objectWillChange`. Generic so it works with any
+/// `ObjectWillChangePublisher`; callers pass existentials via implicit opening.
+func subscribeToObjectWillChange<T: ObservableObject>(
+    _ object: T, _ onChange: @escaping () -> Void
+) -> AnyCancellable {
+    object.objectWillChange.sink { _ in onChange() }
 }
 
-/// Protocol for type-erased PublishedStorage.
-public protocol AnyPublishedStorage: AnyObject {
-    /// Add an observer identified by a token. Replaces any existing observer
-    /// with the same token, preventing accumulation on re-wiring.
-    func setObserver(token: ObjectIdentifier, _ observer: @escaping () -> Void)
+/// Existential entry point (e.g. a `@State` value that happens to be an
+/// ObservableObject). The `some` parameter opens the existential implicitly.
+func subscribeOpaqueObservableObject(
+    _ object: some ObservableObject,
+    _ onChange: @escaping () -> Void
+) -> AnyCancellable {
+    subscribeToObjectWillChange(object, onChange)
 }
 
-/// A property wrapper for properties of ObservableObject that trigger re-renders.
-@propertyWrapper
-public struct Published<Value>: AnyPublishedProvider {
-    public let storage: PublishedStorage<Value>
+private final class WeakViewHostReference {
+    weak var host: AnyViewHost?
 
-    public init(wrappedValue: Value) {
-        storage = PublishedStorage(wrappedValue)
+    init(_ host: AnyViewHost) {
+        self.host = host
     }
-
-    public var wrappedValue: Value {
-        get { storage.value }
-        nonmutating set { storage.setValue(newValue) }
-    }
-
-    public var anyPublished: AnyPublishedStorage { storage }
 }
 
-/// Backing storage for @Published. Thread-safe with token-keyed observer map.
-/// Each observer is identified by an ObjectIdentifier (the ObservedObjectStorage
-/// instance), so re-wiring replaces the old observer instead of accumulating.
-public class PublishedStorage<Value>: AnyPublishedStorage, GenerationTracked {
+private final class EnvironmentObservableObjectDependencyStorage: GenerationTracked {
     private let lock = NSLock()
-    private var _value: Value
-    private var observers: [ObjectIdentifier: () -> Void] = [:]
+    private var cancellable: AnyCancellable?
+    private var hosts: [WeakViewHostReference] = []
     public private(set) var generation: UInt64 = 0
 
-    public init(_ value: Value) {
-        _value = value
-    }
-
-    public var value: Value {
-        lock.lock()
-        defer { lock.unlock() }
-        recordDependencyRead(self)
-        return _value
-    }
-
-    public func setValue(_ newValue: Value) {
-        lock.lock()
-        _value = newValue
-        generation += 1
-        let currentObservers = observers.values
-        lock.unlock()
-        for observer in currentObservers {
-            observer()
+    init<ObjectType: ObservableObject>(_ object: ObjectType) {
+        cancellable = subscribeToObjectWillChange(object) { [weak self] in
+            self?.objectDidChange()
         }
     }
 
-    public func setObserver(token: ObjectIdentifier, _ observer: @escaping () -> Void) {
+    func addHost(_ host: AnyViewHost?) {
+        guard let host else { return }
         lock.lock()
-        observers[token] = observer
+        hosts.removeAll { $0.host == nil }
+        if !hosts.contains(where: { $0.host === host }) {
+            hosts.append(WeakViewHostReference(host))
+        }
         lock.unlock()
     }
+
+    func objectDidChange() {
+        let liveHosts: [AnyViewHost]
+        lock.lock()
+        generation &+= 1
+        hosts.removeAll { $0.host == nil }
+        liveHosts = hosts.compactMap(\.host)
+        lock.unlock()
+
+        for host in liveHosts {
+            host.scheduleRebuildAfterObservableObjectMutation()
+        }
+    }
+}
+
+private final class EnvironmentObservableObjectDependencyRegistry {
+    static let shared = EnvironmentObservableObjectDependencyRegistry()
+
+    private let lock = NSLock()
+    private var storages: [ObjectIdentifier: EnvironmentObservableObjectDependencyStorage] = [:]
+
+    func storage<ObjectType: ObservableObject>(
+        for object: ObjectType
+    ) -> EnvironmentObservableObjectDependencyStorage {
+        let id = ObjectIdentifier(object)
+        lock.lock()
+        if let storage = storages[id] {
+            lock.unlock()
+            return storage
+        }
+        let storage = EnvironmentObservableObjectDependencyStorage(object)
+        storages[id] = storage
+        lock.unlock()
+        return storage
+    }
+}
+
+func recordEnvironmentObservableObjectRead(_ object: AnyObject) {
+    guard let observable = object as? any ObservableObject else { return }
+    let storage = EnvironmentObservableObjectDependencyRegistry.shared.storage(for: observable)
+    storage.addHost(currentDependencyTrackingHost())
+    recordDependencyRead(storage)
+}
+
+func wireEnvironmentObservableObjectRead(_ object: AnyObject, host: AnyViewHost?) {
+    guard let observable = object as? any ObservableObject else { return }
+    let storage = EnvironmentObservableObjectDependencyRegistry.shared.storage(for: observable)
+    storage.addHost(host)
+}
+
+func environmentObservableObjectGeneration(_ object: AnyObject) -> UInt64? {
+    guard let observable = object as? any ObservableObject else { return nil }
+    let storage = EnvironmentObservableObjectDependencyRegistry.shared.storage(for: observable)
+    return storage.generation
+}
+
+func notifyEnvironmentObservableObjectMutation(
+    _ object: AnyObject,
+    ifGenerationMatches expectedGeneration: UInt64?
+) {
+    guard let expectedGeneration,
+          let observable = object as? any ObservableObject else { return }
+    let storage = EnvironmentObservableObjectDependencyRegistry.shared.storage(for: observable)
+    guard storage.generation == expectedGeneration else { return }
+    storage.objectDidChange()
 }
 
 // MARK: - @ObservedObject
 
 /// A property wrapper that observes an external ObservableObject.
-/// When any @Published property on the object changes, the owning
+/// When the object publishes a change (any @Published mutation), the owning
 /// ViewHost schedules a re-render.
 @propertyWrapper
 public struct ObservedObject<ObjectType: ObservableObject>: AnyStateStorageProvider {
+    /// Apple's `ObservedObject.Wrapper` — `$object.property` yields Bindings
+    /// into the object via dynamic member lookup.
+    @dynamicMemberLookup
+    public struct Wrapper {
+        private let object: ObjectType
+        init(_ object: ObjectType) { self.object = object }
+
+        public subscript<Subject>(
+            dynamicMember keyPath: ReferenceWritableKeyPath<ObjectType, Subject>
+        ) -> Binding<Subject> {
+            Binding(
+                get: { self.object[keyPath: keyPath] },
+                set: { self.object[keyPath: keyPath] = $0 }
+            )
+        }
+    }
+
     public let storage: ObservedObjectStorage<ObjectType>
 
     public init(wrappedValue: ObjectType) {
@@ -88,26 +178,56 @@ public struct ObservedObject<ObjectType: ObservableObject>: AnyStateStorageProvi
     }
 
     public var wrappedValue: ObjectType {
-        storage.object
+        get { storage.access() }
+        nonmutating set { storage.update(newValue) }
     }
+
+    public var projectedValue: Wrapper { Wrapper(storage.access()) }
 
     public var anyStorage: AnyStateStorage { storage }
 }
 
 /// Backing storage for @ObservedObject. Conforms to AnyStateStorage so
-/// installState in ViewHost can wire it automatically via Mirror.
-public class ObservedObjectStorage<ObjectType: ObservableObject>: AnyStateStorage {
-    public let object: ObjectType
+/// installState in ViewHost can wire it automatically via Mirror, and to
+/// GenerationTracked so Phase 7 input-equality gating sees object changes
+/// (the generation bumps on every objectWillChange).
+public class ObservedObjectStorage<ObjectType: ObservableObject>: AnyStateStorage, GenerationTracked {
+    public private(set) var object: ObjectType
+    private var cancellable: AnyCancellable?
+    public private(set) var generation: UInt64 = 0
     public weak var host: AnyViewHost? {
-        didSet { wirePublishedProperties() }
+        didSet { wireObjectWillChange() }
     }
 
     public init(_ object: ObjectType) {
         self.object = object
     }
 
-    private func wirePublishedProperties() {
-        wirePublished(object: object, token: ObjectIdentifier(self), host: host)
+    public func update(_ object: ObjectType) {
+        self.object = object
+        generation &+= 1
+        wireObjectWillChange()
+        host?.scheduleRebuild()
+    }
+
+    /// Read the object, recording the read so dependency gating knows this
+    /// host consumed it (object-level granularity — same as Apple's
+    /// objectWillChange model).
+    func access() -> ObjectType {
+        recordDependencyRead(self)
+        return object
+    }
+
+    private func wireObjectWillChange() {
+        guard host != nil else {
+            cancellable = nil
+            return
+        }
+        cancellable = subscribeToObjectWillChange(object) { [weak self] in
+            guard let self else { return }
+            self.generation &+= 1
+            self.host?.scheduleRebuildAfterObservableObjectMutation()
+        }
     }
 
     public func restoreValue(from other: AnyStateStorage) {
@@ -125,41 +245,79 @@ public class ObservedObjectStorage<ObjectType: ObservableObject>: AnyStateStorag
 public struct StateObject<ObjectType: ObservableObject>: AnyStateStorageProvider {
     public let storage: StateObjectStorage<ObjectType>
 
-    public init(wrappedValue: @autoclosure @escaping () -> ObjectType) {
+    public init(wrappedValue: @autoclosure @escaping @MainActor () -> ObjectType) {
         storage = StateObjectStorage(factory: wrappedValue)
     }
 
-    public var wrappedValue: ObjectType { storage.object }
+    public var wrappedValue: ObjectType { storage.access() }
+
+    public var projectedValue: ObservedObject<ObjectType>.Wrapper {
+        ObservedObject<ObjectType>.Wrapper(storage.access())
+    }
+
     public var anyStorage: AnyStateStorage { storage }
 }
 
 /// Backing storage for @StateObject. Creates the object lazily on first
 /// access and caches it. Since this is a class (reference type), copying
 /// the view struct shares the same storage — the object persists.
-public class StateObjectStorage<ObjectType: ObservableObject>: AnyStateStorage {
-    private let factory: () -> ObjectType
-    private var _object: ObjectType?
+public class StateObjectStorage<ObjectType: ObservableObject>: AnyStateStorage, GenerationTracked {
+    private let factory: @MainActor () -> ObjectType
+    var _object: ObjectType?  // internal for restoreValue cross-storage adoption
+    private var cancellable: AnyCancellable?
+    public private(set) var generation: UInt64 = 0
     public weak var host: AnyViewHost? {
-        didSet { wirePublishedProperties() }
+        didSet { wireObjectWillChange() }
     }
 
-    public init(factory: @escaping () -> ObjectType) {
+    public init(factory: @escaping @MainActor () -> ObjectType) {
         self.factory = factory
     }
 
     public var object: ObjectType {
         if let obj = _object { return obj }
-        let obj = factory()
+        // The factory autoclosure is @MainActor (Apple's StateObject shape:
+        // `init(wrappedValue: @autoclosure @escaping @MainActor () -> ObjectType)`).
+        // First access only ever happens during state install / body
+        // evaluation on the backend main loop, which IS the main thread, so
+        // this assumption always holds (blessed boundary pattern).
+        let obj = MainActor.assumeIsolated { factory() }
         _object = obj
+        wireObjectWillChange()
         return obj
     }
 
-    private func wirePublishedProperties() {
-        wirePublished(object: object, token: ObjectIdentifier(self), host: host)
+    func access() -> ObjectType {
+        recordDependencyRead(self)
+        return object
+    }
+
+    private func wireObjectWillChange() {
+        // Subscribe only to an ALREADY-created object: host attachment must
+        // not force the lazy factory (Apple defers creation to first access,
+        // and eager creation here would race restoreValue's adoption of the
+        // previous instance — creating a second object only to discard it).
+        // The `object` getter wires after first creation; restoreValue
+        // re-wires after adoption.
+        guard host != nil, let existing = _object else {
+            cancellable = nil
+            return
+        }
+        cancellable = subscribeToObjectWillChange(existing) { [weak self] in
+            guard let self else { return }
+            self.generation &+= 1
+            self.host?.scheduleRebuildAfterObservableObjectMutation()
+        }
     }
 
     public func restoreValue(from other: AnyStateStorage) {
-        // StateObject owns its object — no value to restore
+        // Adopt the previously-created object so the StateObject lifecycle
+        // (create once, persist across rebuilds) holds even when the host
+        // hands us a fresh storage instance for a re-rendered view struct.
+        if let typed = other as? StateObjectStorage<ObjectType>, let existing = typed._object {
+            _object = existing
+            wireObjectWillChange()
+        }
     }
 }
 
@@ -175,16 +333,23 @@ public struct EnvironmentObject<ObjectType: ObservableObject>: AnyStateStoragePr
         storage = EnvironmentObjectStorage()
     }
 
-    public var wrappedValue: ObjectType { storage.object }
+    public var wrappedValue: ObjectType { storage.access() }
+
+    public var projectedValue: ObservedObject<ObjectType>.Wrapper {
+        ObservedObject<ObjectType>.Wrapper(storage.access())
+    }
+
     public var anyStorage: AnyStateStorage { storage }
 }
 
 /// Backing storage for @EnvironmentObject. Resolves the object lazily
 /// from the environment on first access.
-public class EnvironmentObjectStorage<ObjectType: ObservableObject>: AnyStateStorage {
+public class EnvironmentObjectStorage<ObjectType: ObservableObject>: AnyStateStorage, GenerationTracked {
     private var _object: ObjectType?
+    private var cancellable: AnyCancellable?
+    public private(set) var generation: UInt64 = 0
     public weak var host: AnyViewHost? {
-        didSet { wirePublishedProperties() }
+        didSet { wireObjectWillChange() }
     }
 
     public init() {}
@@ -198,48 +363,24 @@ public class EnvironmentObjectStorage<ObjectType: ObservableObject>: AnyStateSto
         return obj
     }
 
-    private func wirePublishedProperties() {
-        wirePublished(object: object, token: ObjectIdentifier(self), host: host)
+    func access() -> ObjectType {
+        recordDependencyRead(self)
+        return object
+    }
+
+    private func wireObjectWillChange() {
+        guard host != nil else {
+            cancellable = nil
+            return
+        }
+        cancellable = subscribeToObjectWillChange(object) { [weak self] in
+            guard let self else { return }
+            self.generation &+= 1
+            self.host?.scheduleRebuildAfterObservableObjectMutation()
+        }
     }
 
     public func restoreValue(from other: AnyStateStorage) {
         // EnvironmentObject is resolved from environment — no value to restore
-    }
-}
-
-// MARK: - Shared wiring helper
-
-/// Walk an ObservableObject's @Published properties via Mirror and wire
-/// observers to the host's scheduleRebuild. Walks the full superclass
-/// chain so inherited @Published properties are also observed.
-private func wirePublished<T: ObservableObject>(
-    object: T, token: ObjectIdentifier, host: AnyViewHost?
-) {
-    wirePublishedObject(object, token: token, host: host)
-}
-
-func wirePublishedObject(
-    _ object: AnyObject,
-    token: ObjectIdentifier,
-    host: AnyViewHost?
-) {
-    var mirror: Mirror? = Mirror(reflecting: object)
-    while let m = mirror {
-        for child in m.children {
-            if let provider = child.value as? AnyPublishedProvider {
-                let storage = provider.anyPublished
-                provider.anyPublished.setObserver(token: token) { [weak host] in
-                    guard let host = host else { return }
-                    // Skip rebuild if host has a read-set and this storage wasn't read
-                    if let trackingHost = host as? DependencyTrackingHost,
-                       let readSet = trackingHost.lastReadSet,
-                       !isDependency(storage as AnyObject, in: readSet) {
-                        return
-                    }
-                    host.scheduleRebuild()
-                }
-            }
-        }
-        mirror = m.superclassMirror
     }
 }

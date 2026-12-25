@@ -90,4 +90,3 @@ public struct TelegramCore_PeerAccessRestrictionInfo: FlatBufferObject, Verifiab
     _v.finish()
   }
 }
-

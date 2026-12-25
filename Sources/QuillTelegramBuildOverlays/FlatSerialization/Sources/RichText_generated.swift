@@ -701,4 +701,3 @@ public struct TelegramCore_RichText_Anchor: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

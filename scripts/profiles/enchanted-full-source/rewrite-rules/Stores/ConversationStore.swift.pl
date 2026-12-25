@@ -8,6 +8,8 @@ s~    private func handleComplete\(\) \{
         }
         lastMesasge.error = false~g;
 
+s~            throttler\.throttle \{ \[weak self\] in\n                guard let self = self else \{ return \}\n                let lastIndex = self\.messages\.count - 1\n                self\.messages\[lastIndex\]\.content\.append\(currentMessageBuffer\)\n                currentMessageBuffer = ""\n            \}~            let bufferedContent = currentMessageBuffer\n            currentMessageBuffer = ""\n            let lastIndex = self.messages.count - 1\n            self.messages[lastIndex].content.append(bufferedContent)\n            let updatedMessage = self.messages[lastIndex]\n            Task(priority: .background) {\n                try? await self.swiftDataService.updateMessage(updatedMessage)\n            }~g;
+
 s~        let assistantMessage = MessageSD\(content: "", role: "assistant"\)
         assistantMessage\.conversation = conversation
         
@@ -26,17 +28,9 @@ s~        let assistantMessage = MessageSD\(content: "", role: "assistant"\)
         
         conversationState = .loading~g;
 
-s~        print\(messageHistory\.map\(\{\$0\.content\}\)\)~        let currentUserRequestMessage = OKChatRequestData.Message(
-            role: .user,
-            content: userPrompt
-        )
-        if !messageHistory.contains(where: { \$0.role == .user && \$0.content == userPrompt }) {
-            messageHistory.append(currentUserRequestMessage)
-        }
-
-        print(messageHistory.map({\$0.content}))~g;
-
 s~            try await reloadConversation\(conversation\)
             try\? await loadConversations\(\)~            Task { try? await self.loadConversations() }~g;
 
-s~            if await OllamaService\.shared\.ollamaKit\.reachable\(\) \{~            if await OllamaService.shared.ollamaKit.reachable() {~g;
+s~    func reloadConversation\(_ conversation: ConversationSD\) async throws \{\n        let \(messages, selectedConversation\) = try await \(\n            swiftDataService\.fetchMessages\(conversation\.id\),\n            swiftDataService\.getConversation\(conversation\.id\)\n        \)\n        \n        DispatchQueue\.main\.async \{\n                self\.messages = messages\n                self\.selectedConversation = selectedConversation\n        \}\n    \}\n    \n    func selectConversation\(_ conversation: ConversationSD\) async throws \{\n        try await reloadConversation\(conversation\)\n    \}~    func reloadConversation(_ conversation: ConversationSD) async throws {\n        let fetchedMessages = (try? await swiftDataService.fetchMessages(conversation.id)) ?? []\n        let relationshipMessages = conversation.messages.sorted{\$0.createdAt < \$1.createdAt}\n        let messages = fetchedMessages.isEmpty ? relationshipMessages : fetchedMessages\n        let selectedConversation = (try? await swiftDataService.getConversation(conversation.id)) ?? conversation\n        \n        DispatchQueue.main.async {\n                self.messages = messages\n                self.selectedConversation = selectedConversation\n        }\n    }\n    \n    func selectConversation(_ conversation: ConversationSD) async throws {\n        DispatchQueue.main.async {\n                self.selectedConversation = conversation\n                self.messages = conversation.messages.sorted{\$0.createdAt < \$1.createdAt}\n        }\n        try await reloadConversation(conversation)\n    }~g;
+
+s/self\?\.handleComplete\(\)/Task { \@MainActor in self?.handleComplete() }/g; s/self\?\.handleError\(error\.localizedDescription\)/Task { \@MainActor in self?.handleError(error.localizedDescription) }/g; s/self\?\.handleReceive\(response\)/Task { \@MainActor in self?.handleReceive(response) }/g;

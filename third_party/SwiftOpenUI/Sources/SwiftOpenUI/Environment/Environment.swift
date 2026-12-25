@@ -6,8 +6,16 @@ public protocol EnvironmentKey {
     static var defaultValue: Value { get }
 }
 
+public protocol DynamicProperty {
+    mutating func update()
+}
+
+public extension DynamicProperty {
+    mutating func update() {}
+}
+
 /// A collection of environment values propagated down the view tree.
-public struct EnvironmentValues {
+public struct EnvironmentValues: @unchecked Sendable {
     private var storage: [ObjectIdentifier: Any] = [:]
     private var objects: [ObjectIdentifier: AnyObject] = [:]
 
@@ -31,12 +39,15 @@ public struct EnvironmentValues {
     /// the newer `@Environment(SomeClass.self)` path (any reference type,
     /// typically an `@Observable` class).
     public mutating func setObject<T: AnyObject>(_ object: T) {
-        objects[ObjectIdentifier(T.self)] = object
+        let id = ObjectIdentifier(T.self)
+        objects[id] = object
+        EnvironmentObjectRegistry.shared.setObject(object, id: id)
     }
 
     /// Retrieve an object previously stored by `setObject`.
     public func getObject<T: AnyObject>(_ type: T.Type) -> T? {
-        objects[ObjectIdentifier(type)] as? T
+        let id = ObjectIdentifier(type)
+        return objects[id] as? T ?? EnvironmentObjectRegistry.shared.object(id: id) as? T
     }
 
     /// Type-erased object insertion for the environment-read tracker
@@ -48,6 +59,58 @@ public struct EnvironmentValues {
     /// reference body originally read.
     public mutating func setObjectByID(_ id: ObjectIdentifier, _ object: AnyObject) {
         objects[id] = object
+        EnvironmentObjectRegistry.shared.setObject(object, id: id)
+    }
+
+    /// Store the latest globally injected object for `id` when one exists,
+    /// falling back to a previously captured object. Backends use this during
+    /// ViewHost rebuilds so a child host does not pin an object that an
+    /// ancestor later replaced, such as an unauthenticated client swapped for
+    /// an authenticated one after app startup.
+    public mutating func setLatestObjectByID(_ id: ObjectIdentifier, fallback object: AnyObject) {
+        setObjectByID(id, EnvironmentObjectRegistry.shared.object(id: id) ?? object)
+    }
+
+    /// Refresh every captured injected object from the global environment
+    /// registry when an ancestor has since replaced it. Deferred callbacks such
+    /// as NavigationStack destination factories capture an EnvironmentValues
+    /// snapshot at render time; this keeps those callbacks from pinning stale
+    /// app-wide objects like the current account client.
+    public mutating func refreshInjectedObjectsFromRegistry() {
+        for (id, object) in objects {
+            setLatestObjectByID(id, fallback: object)
+        }
+    }
+}
+
+public struct DefaultMinListRowHeightKey: EnvironmentKey {
+    public static let defaultValue = 44
+}
+
+public extension EnvironmentValues {
+    var defaultMinListRowHeight: Int {
+        get { self[DefaultMinListRowHeightKey.self] }
+        set { self[DefaultMinListRowHeightKey.self] = newValue }
+    }
+}
+
+private final class EnvironmentObjectRegistry: @unchecked Sendable {
+    static let shared = EnvironmentObjectRegistry()
+
+    private let lock = NSLock()
+    private var objects: [ObjectIdentifier: AnyObject] = [:]
+
+    func setObject(_ object: AnyObject, id: ObjectIdentifier) {
+        lock.lock()
+        objects[id] = object
+        lock.unlock()
+    }
+
+    func object(id: ObjectIdentifier) -> AnyObject? {
+        lock.lock()
+        let object = objects[id]
+        lock.unlock()
+        return object
     }
 }
 
@@ -105,9 +168,23 @@ internal func recordEnvironmentRead(typeID: ObjectIdentifier, object: AnyObject)
     guard !_envReadTrackerStack.isEmpty else { return }
     let index = _envReadTrackerStack.count - 1
     _envReadTrackerStack[index][typeID] = object
+    recordEnvironmentObservableObjectRead(object)
 }
 
 // MARK: - Thread-local environment for render pass
+
+private enum EnvironmentTaskLocal {
+    @TaskLocal static var values: EnvironmentValues?
+}
+
+public func withTaskEnvironment<T>(
+    _ env: EnvironmentValues,
+    operation: () async -> T
+) async -> T {
+    await EnvironmentTaskLocal.$values.withValue(env) {
+        await operation()
+    }
+}
 
 #if canImport(Glibc) || canImport(Darwin)
 private let _envKey: pthread_key_t = {
@@ -134,7 +211,9 @@ public func setCurrentEnvironment(_ env: EnvironmentValues?) {
 
 /// Get the current environment values (render-time only).
 public func getCurrentEnvironment() -> EnvironmentValues {
-    guard let ptr = pthread_getspecific(_envKey) else { return EnvironmentValues() }
+    guard let ptr = pthread_getspecific(_envKey) else {
+        return EnvironmentTaskLocal.values ?? EnvironmentValues()
+    }
     return Unmanaged<EnvironmentBox>.fromOpaque(ptr).takeUnretainedValue().values
 }
 #elseif canImport(WinSDK)
@@ -158,7 +237,9 @@ public func setCurrentEnvironment(_ env: EnvironmentValues?) {
 }
 
 public func getCurrentEnvironment() -> EnvironmentValues {
-    guard let ptr = TlsGetValue(_tlsIndex) else { return EnvironmentValues() }
+    guard let ptr = TlsGetValue(_tlsIndex) else {
+        return EnvironmentTaskLocal.values ?? EnvironmentValues()
+    }
     return Unmanaged<EnvironmentBox>.fromOpaque(ptr).takeUnretainedValue().values
 }
 #else
@@ -170,7 +251,7 @@ public func setCurrentEnvironment(_ env: EnvironmentValues?) {
 }
 
 public func getCurrentEnvironment() -> EnvironmentValues {
-    _currentEnvironment ?? EnvironmentValues()
+    _currentEnvironment ?? EnvironmentTaskLocal.values ?? EnvironmentValues()
 }
 #endif
 
@@ -192,17 +273,51 @@ private class EnvironmentBox {
 
 private var _presentationDismissActionStack: [() -> Void] = []
 
+private final class PresentationDismissTaskContext: @unchecked Sendable {
+    let action: () -> Void
+
+    init(action: @escaping () -> Void) {
+        self.action = action
+    }
+}
+
+private enum PresentationDismissTaskLocal {
+    @TaskLocal static var context: PresentationDismissTaskContext?
+}
+
 public func swiftOpenUIWithPresentationDismissAction<T>(
     _ action: @escaping () -> Void,
     perform body: () -> T
 ) -> T {
-    _presentationDismissActionStack.append(action)
-    defer { _ = _presentationDismissActionStack.popLast() }
-    return body()
+    let context = PresentationDismissTaskContext(action: action)
+    return PresentationDismissTaskLocal.$context.withValue(context) {
+        _presentationDismissActionStack.append(action)
+        defer { _ = _presentationDismissActionStack.popLast() }
+        return body()
+    }
 }
 
 public func swiftOpenUICurrentPresentationDismissAction() -> (() -> Void)? {
-    _presentationDismissActionStack.last
+    _presentationDismissActionStack.last ?? PresentationDismissTaskLocal.context?.action
+}
+
+/// Resolve the dismiss handler captured in an environment snapshot, falling
+/// back to the active presentation context while presentation content renders.
+/// Native backends use this when registering controls so a child `Task` can
+/// still dismiss its sheet after the synchronous control callback returns.
+public func swiftOpenUIResolvePresentationDismissAction(
+    in environment: EnvironmentValues
+) -> (() -> Void)? {
+    environment.dismiss.handler ?? swiftOpenUICurrentPresentationDismissAction()
+}
+
+private func swiftOpenUIDismissDebugLog(_ message: String) {
+    guard ProcessInfo.processInfo.environment["QUILLUI_GTK_DEBUG_ACTIONS"] == "1" else {
+        return
+    }
+    if let data = ("[SwiftOpenUI] " + message + "\n").data(using: .utf8) {
+        FileHandle.standardError.write(data)
+    }
 }
 
 // MARK: - @Environment property wrapper
@@ -226,7 +341,9 @@ public func swiftOpenUICurrentPresentationDismissAction() -> (() -> Void)? {
 /// for their body evaluation — otherwise property reads on the
 /// injected object don't register with Observation and mutations
 /// never trigger rebuilds.
-public protocol AnyObjectInjectionEnvironment {}
+public protocol AnyObjectInjectionEnvironment {
+    func wireInjectedObject(to host: AnyViewHost?)
+}
 
 @propertyWrapper
 public struct Environment<Value> {
@@ -293,11 +410,19 @@ public struct Environment<Value> {
     }
 }
 
+extension Environment: DynamicProperty {}
+
 /// `Environment<Value>` is an object-injection environment only when
 /// its reader was constructed via `init(_ type: Value.Type)`. Every
 /// instance conforms, but the runtime check on `isInjectedObject`
 /// distinguishes the two constructors.
-extension Environment: AnyObjectInjectionEnvironment {}
+extension Environment: AnyObjectInjectionEnvironment {
+    public func wireInjectedObject(to host: AnyViewHost?) {
+        guard isInjectedObject else { return }
+        guard let object = wrappedValue as? AnyObject else { return }
+        wireEnvironmentObservableObjectRead(object, host: host)
+    }
+}
 
 // MARK: - Environment object lookup
 
@@ -327,6 +452,7 @@ extension EnvironmentValues {
     }
 }
 
+
 /// Environment key describing whether descendant controls are enabled.
 public struct IsEnabledKey: EnvironmentKey {
     public static let defaultValue: Bool = true
@@ -342,14 +468,30 @@ extension EnvironmentValues {
 /// A callable action that opens a window by its identifier.
 public struct OpenWindowAction {
     let handler: (String) -> Void
+    let valueHandler: (String, Any) -> Void
 
-    public init(handler: @escaping (String) -> Void = { _ in }) {
+    public init(
+        handler: @escaping (String) -> Void = { _ in },
+        valueHandler: @escaping (String, Any) -> Void = { _, _ in }
+    ) {
         self.handler = handler
+        self.valueHandler = valueHandler
     }
 
     /// Open the window with the given identifier.
     public func callAsFunction(id: String) {
         handler(id)
+    }
+
+    /// Open the value-based window group registered for this value's type.
+    public func callAsFunction<Value>(value: Value) {
+        valueHandler(quillOpenWindowValueTypeKey(for: Value.self), value)
+    }
+
+    /// Open the value-based window group registered for the given id and
+    /// value type.
+    public func callAsFunction<Value>(id: String, value: Value) {
+        valueHandler(quillOpenWindowValueTypeKey(id: id, for: Value.self), value)
     }
 }
 
@@ -367,15 +509,29 @@ extension EnvironmentValues {
 
 /// A callable action that dismisses the current sheet or dialog.
 public struct DismissAction {
-    let handler: () -> Void
+    let handler: (() -> Void)?
+    let debugName: String
 
-    public init(handler: @escaping () -> Void = {}) {
+    public init(handler: (() -> Void)? = nil, debugName: String = "custom") {
         self.handler = handler
+        self.debugName = debugName
     }
 
     /// Dismiss the enclosing presentation (sheet, alert, etc.).
     public func callAsFunction() {
-        handler()
+        if let handler {
+            swiftOpenUIDismissDebugLog("dismiss handler \(debugName)")
+            handler()
+            return
+        }
+        #if os(Linux)
+        if let fallback = swiftOpenUICurrentPresentationDismissAction() {
+            swiftOpenUIDismissDebugLog("dismiss presentation fallback")
+            fallback()
+        } else {
+            swiftOpenUIDismissDebugLog("dismiss missing presentation context")
+        }
+        #endif
     }
 }
 
@@ -388,5 +544,18 @@ extension EnvironmentValues {
     public var dismiss: DismissAction {
         get { self[DismissKey.self] }
         set { self[DismissKey.self] = newValue }
+    }
+}
+
+/// Internal presentation context used by backends to distinguish root
+/// window navigation chrome from navigation chrome inside sheets.
+public struct IsPresentedInSheetKey: EnvironmentKey {
+    public static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    public var isPresentedInSheet: Bool {
+        get { self[IsPresentedInSheetKey.self] }
+        set { self[IsPresentedInSheetKey.self] = newValue }
     }
 }

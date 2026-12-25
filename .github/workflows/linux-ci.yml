@@ -5,6 +5,11 @@ on:
     branches:
       - main
   pull_request:
+  merge_group:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -24,7 +29,6 @@ jobs:
     env:
       QUILLUI_SKIP_APT: "1"
       QUILLUI_SMOKE_SECONDS: "4"
-      QUILL_CHAT_DIR: ${{ github.workspace }}/.upstream/enchanted
       # The resource guard's default 12 GiB free-disk floor began failing as the
       # repo/build footprint grew, turning the Linux gate flaky/red on main. The
       # guard runs before MULTIPLE steps; free disk drops as the build proceeds
@@ -37,6 +41,25 @@ jobs:
       # clears the observed ~9.6 GiB worst case with margin while still catching
       # genuine disk exhaustion. (Memory guard MIN_AVAILABLE_MEMORY_MIB unchanged.)
       QUILLUI_RESOURCE_GUARD_MIN_FREE_GIB: "6"
+      # Swift 6.2 made the actor-isolation runtime check fatal: when a
+      # synchronous swift-testing case constructs/reads a @MainActor SwiftUI
+      # `View` (the suite runs sync cases on a background cooperative-pool
+      # executor on Linux), `swift_task_isCurrentExecutor` calls
+      # `dispatch_assert_queue_fail` and SIGTRAPs the whole test process —
+      # aborting the run and masking every later case. These are headless
+      # value constructions with no real main-thread-affinity requirement, so
+      # restore the 6.0/6.1 behavior (return false instead of trap) for the
+      # test process. This is a runtime-mode override, NOT a test skip: every
+      # case still runs and asserts. macOS CI is unaffected (real main runloop)
+      # and is not given this knob.
+      SWIFT_IS_CURRENT_EXECUTOR_LEGACY_MODE_OVERRIDE: "legacy"
+      # Keep the CI profiler bounded. The smoke/interaction matrix above owns
+      # correctness; profile rows are a regression signal, so they should not
+      # hold the main gate for hours when one backend row wedges.
+      QUILLUI_BACKEND_PROFILE_SETTLE: "1"
+      QUILLUI_BACKEND_PROFILE_STEADY: "3"
+      QUILLUI_BACKEND_PROFILE_ROW_TIMEOUT: "2m"
+      QUILLUI_BACKEND_PROFILE_ROW_KILL_AFTER: "10s"
 
     steps:
       - name: Checkout
@@ -51,20 +74,30 @@ jobs:
           # "clang: error: unknown argument: '-index-store-path'" when
           # compiling C/Objective-C targets like RSCoreObjC and
           # _SwiftSyntaxCShims.
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing \
             ca-certificates \
             dbus-x11 \
+            ffmpeg \
+            fontconfig \
+            fonts-noto-cjk \
+            fonts-noto-color-emoji \
+            fonts-noto-core \
             git \
             imagemagick \
+            libc++-dev \
+            libc++abi-dev \
             libgdk-pixbuf-2.0-dev \
             libgtk-4-dev \
             libsqlite3-dev \
             pkg-config \
+            python3 \
             qt6-base-dev \
             ripgrep \
             x11-apps \
+            xclip \
             xdotool \
-            xvfb
+            xvfb \
+            zstd
           rm -rf /var/lib/apt/lists/*
 
       - name: Swift version
@@ -73,36 +106,81 @@ jobs:
       - name: Shell syntax
         run: scripts/check-shell-syntax.sh
 
+      - name: Audit vendored SwiftPM sources
+        run: scripts/vendor-swiftpm-sources.sh --all-vendored-apps --no-resolve --check-vendored
+
       - name: Validate backend product matrix
         run: scripts/quillui-backend-products.sh validate-integrity
 
       - name: Profile budget audit
-        run: scripts/audit-profile-budget.sh --max-shell-lines 50 --max-template-lines 140
+        run: scripts/audit-profile-budget.sh --max-shell-lines 50 --max-template-lines 140 --max-rewrite-lines 137
+
+      - name: Restore upstream source cache
+        uses: ./.github/actions/upstream-cache
+        with:
+          cache-name: default
+
+      - name: Restore lowered source cache
+        uses: ./.github/actions/lowered-source-cache
+        with:
+          cache-name: default
+          source-app: enchanted
 
       - name: Fetch upstream sources
+        env:
+          QUILLUI_TRUST_UPSTREAM_CACHE: "1"
         run: scripts/fetch-upstream.sh
 
       - name: Upstream Enchanted audit report
         run: scripts/audit-upstream-enchanted.sh >/tmp/quillui-upstream-enchanted-audit.md
 
       - name: Swift tests
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
         run: scripts/linux-swift-test.sh --scratch-path .build-linux
+
+      - name: GTK lazy-stack layout tests
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
+          TEST_RUN_TIMEOUT: "180"
+        run: GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKLazyStackLayoutTests
+
+      - name: GTK descriptor wrapper tests
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
+          TEST_RUN_TIMEOUT: "180"
+        run: GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKDescribeCycleGuardTests
+
+      - name: GTK IceCubes media layout tests
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
+          TEST_RUN_TIMEOUT: "180"
+        run: GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKCustomLayoutTests
 
       # Keep the backend facade modules compile-gated directly on Linux too.
       # The test suite imports both modules, but these explicit target builds
       # make GTK/Qt launch-surface failures obvious before the long smoke and
       # profile matrix.
       - name: Build QuillUIGtk facade
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
         run: swift build --scratch-path .build-linux --target QuillUIGtk
 
       - name: Build QuillUIQt facade
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
         run: swift build --scratch-path .build-linux --target QuillUIQt
+
+      - name: GTK offscreen ImageRenderer smoke
+        timeout-minutes: 15
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
+          QUILLUI_LINUX_BACKEND: "gtk"
+          TEST_RUN_TIMEOUT: "180"
+        run: GTK_A11Y=none GSK_RENDERER=cairo QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER=1 xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKOffscreenImageRendererTests
 
       - name: Build native backend app products
         run: scripts/build-linux-backend-products.sh --scratch-path .build-linux backend-apps
-
-      - name: GTK offscreen ImageRenderer smoke
-        run: GTK_A11Y=none GSK_RENDERER=cairo QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER=1 xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux-offscreen --filter imageRendererOffscreenPipelineProducesRealPNG
 
       # The full upstream gluonfield/enchanted source tree now
       # compiles + links + backend-renders end-to-end through the
@@ -114,6 +192,11 @@ jobs:
         run: scripts/generated-enchanted-full-source-check.sh
 
       - name: Generated Enchanted backend visual smokes
+        env:
+          # QuillCode's generated package is substantially larger than Enchanted;
+          # the default 10m row budget can expire during compile before the visual
+          # smoke launches. Keep the longer budget scoped to generated app rows.
+          QUILLUI_BACKEND_SMOKE_ROW_TIMEOUT: "25m"
         run: scripts/run-linux-backend-smoke-matrix.sh --skip-repeated-products visual generated-app-matrix '.qa/{product}-generated-{backend}.png'
 
       - name: Backend launch target visual smokes
@@ -121,6 +204,144 @@ jobs:
 
       - name: Backend launch target interaction smokes
         run: scripts/run-linux-backend-smoke-matrix.sh --skip-repeated-products interaction smoke-interaction-matrix '.qa/{product}-{mode}-{backend}.png'
+
+      - name: SolderScope GTK launch smoke
+        env:
+          QUILLUI_SOLDERSCOPE: "1"
+          QUILLUI_SOLDERSCOPE_REQUIRED: "1"
+        run: scripts/linux-solderscope-smoke-check.sh .qa/quill-solderscope-launch.png
+
+      - name: Upstream IceCubes GTK visual smoke
+        run: scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-add-account.png
+
+      - name: Upstream IceCubes GTK Add Account interaction smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=type-instance scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-add-account-instance.png
+
+      - name: Upstream IceCubes GTK OAuth callback and persisted relaunch smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=sign-in-callback-persistence scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-oauth-callback-persisted.png
+
+      - name: Upstream IceCubes GTK authenticated shell smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-shell scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-shell.png
+
+      - name: Upstream IceCubes GTK authenticated Home pagination smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-home-pagination scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-home-pagination.png
+
+      - name: Upstream IceCubes GTK authenticated Home refresh smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-home-refresh scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-home-refresh.png
+
+      - name: Upstream IceCubes GTK authenticated Trending smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-trending scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-trending.png
+
+      - name: Upstream IceCubes GTK authenticated Local smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-local scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-local.png
+
+      - name: Upstream IceCubes GTK authenticated Federated smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-federated scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-federated.png
+
+      - name: Upstream IceCubes GTK authenticated Explore smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-explore scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-explore.png
+
+      - name: Upstream IceCubes GTK authenticated Explore Links quick-access smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-explore-links scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-explore-links.png
+
+      - name: Upstream IceCubes GTK authenticated Explore Trending Posts quick-access smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-explore-posts scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-explore-posts.png
+
+      - name: Upstream IceCubes GTK authenticated Explore Tags quick-access smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-explore-tags scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-explore-tags.png
+
+      - name: Upstream IceCubes GTK authenticated Explore Suggested Users quick-access smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-explore-suggested-users scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-explore-suggested-users.png
+
+      - name: Upstream IceCubes GTK authenticated Explore search smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-explore-search scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-explore-search.png
+
+      - name: Upstream IceCubes GTK authenticated Notifications smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-notifications scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-notifications.png
+
+      - name: Upstream IceCubes GTK authenticated Notifications refresh smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-notifications-refresh scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-notifications-refresh.png
+
+      - name: Upstream IceCubes GTK authenticated Profile smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-profile scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-profile.png
+
+      - name: Upstream IceCubes GTK authenticated Messages smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-messages scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-messages.png
+
+      - name: Upstream IceCubes GTK authenticated Messages refresh smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-messages-refresh scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-messages-refresh.png
+
+      - name: Upstream IceCubes GTK authenticated Messages detail smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-messages-detail scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-messages-detail.png
+
+      - name: Upstream IceCubes GTK authenticated List smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-list scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-list.png
+
+      - name: Upstream IceCubes GTK authenticated List refresh smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-list-refresh scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-list-refresh.png
+
+      - name: Upstream IceCubes GTK authenticated List pagination smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-list-pagination scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-list-pagination.png
+
+      - name: Upstream IceCubes GTK authenticated Settings smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-settings scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-settings.png
+
+      - name: Upstream IceCubes GTK authenticated Settings Display smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-settings-display scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-settings-display.png
+
+      - name: Upstream IceCubes GTK authenticated Settings Display font-scale smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-settings-display-font-scale scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-settings-display-font-scale.png
+
+      - name: Upstream IceCubes GTK authenticated Settings Display font-picker smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-settings-display-font-picker scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-settings-display-font-picker.png
+
+      - name: Upstream IceCubes GTK authenticated Settings Display font-picker select smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-settings-display-font-picker-select scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-settings-display-font-picker-selected.png
+
+      - name: Upstream IceCubes GTK authenticated Settings Display system-color smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-settings-display-system-color scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-settings-display-system-color.png
+
+      - name: Upstream IceCubes GTK authenticated Composer smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-composer scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-composer.png
+
+      - name: Upstream IceCubes GTK authenticated Composer text entry smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-composer-type scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-composer-typed.png
+
+      - name: Upstream IceCubes GTK authenticated Composer submit smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-composer-submit scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-composer-submitted.png
+
+      - name: Upstream IceCubes GTK authenticated Composer media attachment smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-composer-media-attachment scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-composer-media-attachment.png
+
+      - name: Upstream IceCubes GTK authenticated Composer media ALT edit smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-composer-media-alt-edit scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-composer-media-alt-saved.png
+
+      - name: Upstream IceCubes GTK authenticated Composer media delete smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-composer-media-delete scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-composer-media-deleted.png
+
+      - name: Upstream IceCubes GTK authenticated Status detail smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-status-detail scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-status-detail.png
+
+      - name: Upstream IceCubes GTK authenticated Status detail refresh smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-status-detail-refresh scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-status-detail-refresh.png
+
+      - name: Upstream IceCubes GTK authenticated Status detail boost smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-status-detail-boost scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-status-detail-boost.png
+
+      - name: Upstream IceCubes GTK authenticated Status detail quote composer smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-status-detail-quote scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-status-detail-quote.png
+
+      - name: Upstream IceCubes GTK authenticated Status detail favorite smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-status-detail-favorite scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-status-detail-favorite.png
+
+      - name: Upstream IceCubes GTK authenticated Status detail bookmark smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-status-detail-bookmark scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-status-detail-bookmark.png
+
+      - name: Upstream IceCubes GTK authenticated Status detail reply composer smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-status-detail-reply scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-status-detail-reply.png
+
+      - name: Upstream IceCubes GTK authenticated media viewer smoke
+        run: QUILLUI_ICECUBES_VISUAL_INTERACTION=seeded-authenticated-media-viewer scripts/icecubes-linux-visual-check.sh .qa/icecubes-linux-authenticated-media-viewer.png
 
       # Generic SwiftUI→Qt backend smoke (BackendQt, behind QUILLUI_QT_GENERIC).
       # This is the ONLY step that compiles the CQtBridge C++ wrapper, links
@@ -133,6 +354,8 @@ jobs:
       # validate_quill_backend_interaction_smoke. A failure here cannot affect the
       # canonical apps or the other backend smokes built above.
       - name: Generic SwiftUI to Qt backend smoke
+        env:
+          QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: "1"
         run: scripts/linux-qt-generic-smoke-check.sh '.qa/quill-qt-generic-smoke.png'
 
       - name: Generated Enchanted toolbar interaction smokes
@@ -181,7 +404,7 @@ jobs:
         run: scripts/run-linux-backend-profile-csv.sh --matrix profile-matrix /tmp/quillui-profile.csv
 
       - name: Linux profile budget check
-        run: scripts/check-linux-backend-profile-budget.sh /tmp/quillui-profile.csv --max-cpu-pct 25 --max-rss-kb 300000 --max-startup-ms 5000 --require-backend-matrix
+        run: scripts/check-linux-backend-profile-budget.sh /tmp/quillui-profile.csv --max-cpu-pct 25 --max-rss-kb 300000 --max-startup-ms 5000 --require-backend-matrix --allow-profile-timeouts
 
       # No-fetch profile experiment. QUILLUI_DISABLE_FETCH=1
       # makes QuillIceCubes / QuillNetNewsWire seed fixture

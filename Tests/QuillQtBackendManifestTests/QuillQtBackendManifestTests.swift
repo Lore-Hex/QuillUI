@@ -91,7 +91,8 @@ struct QuillQtBackendManifestTests {
         let root = try packageRoot()
         let manifest = try String(contentsOf: root.appendingPathComponent("Package.swift"), encoding: .utf8)
 
-        #expect(manifest.contains("if quillUILinuxBuildBackend == .qt {\n        return ["))
+        #expect(manifest.contains("if quillUILinuxBuildBackend == .qt {"))
+        #expect(manifest.contains("return [\n            // Runs inside the stripped Qt graph itself."))
         #expect(manifest.contains("name: \"QuillQtBackendManifestTests\""))
         #expect(manifest.contains("products = quillCanonicalLinuxAppProducts + ["))
         #expect(manifest.contains(".executable(name: \"quill-qt-interaction-smoke\", targets: [\"QuillQtInteractionSmoke\"])"))
@@ -99,11 +100,17 @@ struct QuillQtBackendManifestTests {
         // `var` (not `let`): SwiftProtobuf/swift-crypto are appended only when the
         // Signal upstream is present (Track B), so non-Signal builds stay warning-clean.
         #expect(manifest.contains("var quillDataPackageDependencies: [Package.Dependency] = ["))
-        #expect(manifest.contains("cSQLiteTarget,\n        quillDataMacroTarget,\n        quillDataTarget,"))
+        #expect(manifest.contains("cSQLiteTarget,\n        cCairoTarget,\n        quillDataMacroTarget,\n        quillDataTarget,"))
+        #expect(manifest.contains("let quillFoundationDependencies: [Target.Dependency] = [\"QuillKit\", \"CGdkPixbuf\"]"))
+        #expect(manifest.contains("let quillFoundationSwiftSettings: [SwiftSetting] = [\n    .unsafeFlags(gdkPixbufSwiftImporterFlags)\n]"))
+        #expect(manifest.contains("name: \"QuillFoundation\",\n            dependencies: quillFoundationDependencies,\n            path: \"Sources/QuillFoundation\",\n            swiftSettings: quillFoundationSwiftSettings"))
+        #expect(manifest.contains("name: \"AppKit\",\n            dependencies: appKitShadowDependencies,\n            path: \"Sources/QuillAppKit\",\n            swiftSettings: [\n                .swiftLanguageMode(.v5),\n                .unsafeFlags([\"-strict-concurrency=minimal\"]),\n                .unsafeFlags(gdkPixbufSwiftImporterFlags)"))
         #expect(manifest.contains("name: \"QuillEnchantedShared\""))
         #expect(manifest.contains("dependencies: [\"QuillEnchantedData\", \"QuillFoundation\"]"))
         #expect(manifest.contains("path: \"Sources/QuillEnchantedShared\""))
         #expect(manifest.contains("quillEnchantedDataTarget,"))
+        #expect(manifest.contains(".target(name: \"UniformTypeIdentifiers\", dependencies: [], path: \"Sources/UniformTypeIdentifiersShim\"),\n        .target(name: \"CoreTransferable\", dependencies: [\"UniformTypeIdentifiers\"], path: \"Sources/CoreTransferable\"),\n        .target(\n            name: \"QuillUIKit\""))
+        #expect(manifest.contains("dependencies: [\"QuillFoundation\", \"QuillKit\", \"CoreGraphics\", \"CoreTransferable\", \"UniformTypeIdentifiers\"]"))
         #expect(manifest.contains("dependencies: [.target(name: \"QuillEnchantedShared\"), \"CQuillQt6WidgetsShim\", \"QuillQtNativeRuntimeSupport\"]"))
         #expect(!manifest.contains("if quillUILinuxBuildBackend == .qt {\n        return []"))
     }

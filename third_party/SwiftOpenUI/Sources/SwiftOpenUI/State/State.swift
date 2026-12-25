@@ -1,4 +1,18 @@
 import Foundation
+#if canImport(Combine) && !os(Linux)
+import Combine
+#else
+import OpenCombine
+#endif
+
+private func swiftOpenUIStateDebugLog(_ message: String) {
+    guard ProcessInfo.processInfo.environment["QUILLUI_GTK_DEBUG_ACTIONS"] == "1" else {
+        return
+    }
+    if let data = ("[QuillUI GTK] " + message + "\n").data(using: .utf8) {
+        FileHandle.standardError.write(data)
+    }
+}
 
 /// Protocol for type-erased access to StateStorage from @State wrappers.
 public protocol AnyStateStorageProvider {
@@ -54,10 +68,34 @@ public class StateStorage<Value>: AnyStateStorage, GenerationTracked {
     private let lock = NSLock()
     var _value: Value  // internal for restoreValue cross-storage access
     private var forwardedStorage: StateStorage<Value>?
+    private var observableCancellable: AnyCancellable?
     public weak var host: AnyViewHost? {
         didSet { wireObservableStateValue() }
     }
     public private(set) var generation: UInt64 = 0
+
+    private func bumpGeneration() {
+        lock.lock()
+        generation &+= 1
+        lock.unlock()
+    }
+
+    private func scheduleObservableStateMutationRebuild() {
+        lock.lock()
+        generation &+= 1
+        let forwarded = forwardedStorage
+        let currentHost = host
+        lock.unlock()
+
+        forwarded?.bumpGeneration()
+        let targetHost = forwarded?.host ?? currentHost
+        let hostDescription = currentHost.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        let forwardedHostDescription = forwarded?.host.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        swiftOpenUIStateDebugLog(
+            "observable state change type=\(Value.self) host=\(hostDescription) forwardedHost=\(forwardedHostDescription)"
+        )
+        targetHost?.scheduleRebuildAfterObservableObjectMutation()
+    }
 
     public init(_ value: Value) {
         _value = value
@@ -65,9 +103,10 @@ public class StateStorage<Value>: AnyStateStorage, GenerationTracked {
 
     public var value: Value {
         lock.lock()
-        defer { lock.unlock() }
+        let value = _value
+        lock.unlock()
         recordDependencyRead(self)
-        return _value
+        return value
     }
 
     public func setValue(_ newValue: Value) {
@@ -79,7 +118,12 @@ public class StateStorage<Value>: AnyStateStorage, GenerationTracked {
         }
         _value = newValue
         generation += 1
+        let forwarded = forwardedStorage
+        let currentHost = host
         lock.unlock()
+        let hostDescription = currentHost.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        let forwardedHostDescription = forwarded?.host.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        swiftOpenUIStateDebugLog("state set type=\(Value.self) forwarded=\(forwarded != nil) host=\(hostDescription) forwardedHost=\(forwardedHostDescription)")
         wireObservableStateValue()
         // @State always rebuilds its declaring host — no dependency gating.
         // The declaring host is the only host notified, and it may pass
@@ -90,12 +134,18 @@ public class StateStorage<Value>: AnyStateStorage, GenerationTracked {
 
     public func forwardMutations(to other: AnyStateStorage) {
         lock.lock()
-        defer { lock.unlock() }
         guard let typed = other as? StateStorage<Value>, typed !== self else {
             forwardedStorage = nil
+            lock.unlock()
+            wireObservableStateValue()
             return
         }
         forwardedStorage = typed
+        let currentHost = host.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        let forwardedHost = typed.host.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        lock.unlock()
+        wireObservableStateValue()
+        swiftOpenUIStateDebugLog("state forward type=\(Value.self) host=\(currentHost) forwardedHost=\(forwardedHost)")
     }
 
     public func restoreValue(from other: AnyStateStorage) {
@@ -109,6 +159,12 @@ public class StateStorage<Value>: AnyStateStorage, GenerationTracked {
 
     private func wireObservableStateValue() {
         guard let object = _value as? any ObservableObject else { return }
-        wirePublishedObject(object, token: ObjectIdentifier(self), host: host)
+        // objectWillChange-based wiring (Apple's granularity). Bump our own
+        // generation so Phase 7 input-equality gating sees the object's
+        // internal mutation even though `_value` (the reference) is unchanged.
+        observableCancellable = subscribeOpaqueObservableObject(object) { [weak self] in
+            guard let self else { return }
+            self.scheduleObservableStateMutationRebuild()
+        }
     }
 }

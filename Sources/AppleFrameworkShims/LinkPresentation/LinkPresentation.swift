@@ -3,17 +3,6 @@ import Foundation
 
 public let kUTTypeImage = "public.image"
 
-public final class UIImage: NSObject {
-    public let data: Data
-    public let size: CGSize
-
-    public init?(data: Data) {
-        self.data = data
-        self.size = CGSize(width: 1, height: 1)
-        super.init()
-    }
-}
-
 public final class LPMetadataProvider: NSObject {
     public var shouldFetchSubresources: Bool = false
     private var isCancelled = false
@@ -40,7 +29,7 @@ public final class LPLinkMetadata: NSObject {
     public var url: URL?
     public var originalURL: URL?
     public var title: String?
-    public var imageProvider: LPItemProvider?
+    public var imageProvider: Any?
 }
 
 public final class LPItemProvider: NSObject {

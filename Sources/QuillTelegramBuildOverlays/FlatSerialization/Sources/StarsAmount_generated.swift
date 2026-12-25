@@ -44,4 +44,3 @@ public struct TelegramCore_StarsAmount: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

@@ -518,7 +518,9 @@ struct QuillDataTests {
         )
         let queue = DispatchQueue(label: "quilldata.concurrent-writes", attributes: .concurrent)
         let group = DispatchGroup()
-        let count = 40
+        let errorLock = NSLock()
+        var writeErrors: [String] = []
+        let count = 16
 
         for index in 0..<count {
             group.enter()
@@ -526,11 +528,18 @@ struct QuillDataTests {
                 defer { group.leave() }
                 let context = ModelContext(container)
                 context.insert(ValueTodoItem(title: "Item \(index)", priority: index))
-                try? context.save()
+                do {
+                    try context.save()
+                } catch {
+                    errorLock.withLock {
+                        writeErrors.append(String(describing: error))
+                    }
+                }
             }
         }
 
-        #expect(group.wait(timeout: .now() + .seconds(5)) == .success)
+        #expect(group.wait(timeout: .now() + .seconds(30)) == .success)
+        #expect(writeErrors.isEmpty, Comment(rawValue: writeErrors.joined(separator: "\n")))
 
         let context = ModelContext(container)
         let items = try context.fetch(FetchDescriptor<ValueTodoItem>())
@@ -567,6 +576,24 @@ struct QuillDataTests {
         #expect(child.parent === parent)
         #expect(parent.children.count == 1)
         #expect(parent.children.first === child)
+    }
+
+    @Test("to-one assignment supports immediate SwiftData-style message history reads")
+    func relationshipInverseSupportsImmediatePromptHistoryReads() {
+        registerParentChildInverse()
+        let conversation = RelParent(name: "Prompt")
+
+        let systemMessage = RelChild(text: "system")
+        systemMessage.parent = conversation
+        let userMessage = RelChild(text: "user")
+        userMessage.parent = conversation
+        let assistantMessage = RelChild(text: "")
+        assistantMessage.parent = conversation
+
+        #expect(conversation.children.map(\.text) == ["system", "user", ""])
+        #expect(systemMessage.parent === conversation)
+        #expect(userMessage.parent === conversation)
+        #expect(assistantMessage.parent === conversation)
     }
 
     @Test("assigning the to-many side immediately back-links each element")

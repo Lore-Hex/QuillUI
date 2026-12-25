@@ -98,4 +98,3 @@ public struct TelegramCore_StickerPackCollectionInfo: FlatBufferObject, Verifiab
     _v.finish()
   }
 }
-

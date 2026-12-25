@@ -334,4 +334,3 @@ public struct TelegramCore_TelegramChannel: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

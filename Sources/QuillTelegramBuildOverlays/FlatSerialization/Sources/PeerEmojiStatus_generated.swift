@@ -231,4 +231,3 @@ public struct TelegramCore_PeerEmojiStatus: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

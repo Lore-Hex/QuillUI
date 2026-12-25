@@ -40,4 +40,3 @@ public struct TelegramCore_OptionalBool_Mutable: FlatBufferObject {
 
   public var value: Bool { return _accessor.readBuffer(of: Bool.self, at: 0) }
 }
-

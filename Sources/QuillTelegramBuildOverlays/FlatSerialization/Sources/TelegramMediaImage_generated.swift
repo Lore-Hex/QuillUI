@@ -343,4 +343,3 @@ public struct TelegramCore_TelegramMediaImage: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

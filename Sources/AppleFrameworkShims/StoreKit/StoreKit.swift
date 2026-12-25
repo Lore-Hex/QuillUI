@@ -16,6 +16,13 @@ fileprivate struct StoreKitUnavailableOnLinux: Error, CustomStringConvertible {
     var description: String { "StoreKit is unavailable on Linux (no App Store)." }
 }
 
+public enum AppStore {
+    public static func requestReview() {}
+    public static func requestReview<Scene>(in scene: Scene) {
+        _ = scene
+    }
+}
+
 // MARK: - StoreKit 1
 
 public enum SKPaymentTransactionState: Int, Sendable {

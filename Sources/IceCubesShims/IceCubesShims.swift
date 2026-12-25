@@ -1,5 +1,8 @@
 #if os(Linux)
 import Foundation
+import QuillFoundation
+import QuillSwiftUICompatibility
+import SwiftData
 import SwiftOpenUI
 
 // Scoped `@Observable` for the vendored IceCubes targets (auto-imported via
@@ -16,20 +19,13 @@ import SwiftOpenUI
 // real SwiftUI / Foundation supply these, so the shim must not shadow them.
 
 /// SwiftUI's localized-string key. Upstream uses it only as a return type
-/// built from string literals / interpolation.
-public struct LocalizedStringKey: Equatable, ExpressibleByStringLiteral, ExpressibleByStringInterpolation {
-    public let key: String
-    public init(stringLiteral value: String) { self.key = value }
-    public init(_ value: String) { self.key = value }
-    public init(stringInterpolation: StringInterpolation) { self.key = stringInterpolation.value }
-
-    public struct StringInterpolation: StringInterpolationProtocol {
-        public var value = ""
-        public init(literalCapacity: Int, interpolationCount: Int) {}
-        public mutating func appendLiteral(_ literal: String) { value += literal }
-        public mutating func appendInterpolation<T>(_ v: T) { value += "\(v)" }
-    }
-}
+/// built from string literals / interpolation — which String satisfies
+/// directly (Apple's LocalizedStringKey exposes no public accessors).
+///
+/// MUST stay the same underlying type as QuillSwiftUICompatibility's
+/// `LocalizedStringKey`: IceCubes' Models sees BOTH modules, and two
+/// same-named aliases are unambiguous only while they denote one canonical type.
+public typealias LocalizedStringKey = QuillSwiftUICompatibility.LocalizedStringKey
 
 /// Minimal Foundation `RelativeDateTimeFormatter` (missing on Linux Foundation).
 /// Covers the surface upstream `DateFormatterCache` uses.
@@ -67,10 +63,28 @@ public final class RelativeDateTimeFormatter {
     }
 }
 
+public final class ListFormatter {
+    public init() {}
+
+    public static func localizedString(byJoining strings: [String]) -> String {
+        switch strings.count {
+        case 0: return ""
+        case 1: return strings[0]
+        case 2: return strings.joined(separator: " and ")
+        default:
+            return strings.dropLast().joined(separator: ", ") + ", and " + (strings.last ?? "")
+        }
+    }
+
+    public func string(from strings: [String]) -> String? {
+        Self.localizedString(byJoining: strings)
+    }
+}
+
 // AttributedString exists on Linux Foundation but lacks Apple's Markdown
-// parsing initializer. Provide the missing surface so HTMLString compiles;
-// the Linux fallback is plain text (rich styling is rendered by QuillUI from
-// htmlValue/asRawText anyway, not from this AttributedString).
+// parsing initializer. Provide the missing surface so IceCubes' HTMLString
+// compiles and status text renders as display text instead of literal
+// Markdown syntax.
 public extension AttributedString {
     struct MarkdownParsingOptions {
         public enum InterpretedSyntax { case full, inlineOnly, inlineOnlyPreservingWhitespace }
@@ -84,7 +98,8 @@ public extension AttributedString {
     }
 
     init(markdown: String, options: MarkdownParsingOptions) throws {
-        self = AttributedString(stringLiteral: markdown)
+        _ = options
+        self = AttributedString(stringLiteral: HTMLText.plainText(fromMarkdown: markdown))
     }
 }
 
@@ -112,41 +127,162 @@ extension Double: IceCubesAppStorageValue {
     public static func readAppStorageValue(forKey key: String) -> Double? { UserDefaults.standard.object(forKey: key) != nil ? UserDefaults.standard.double(forKey: key) : nil }
     public static func writeAppStorageValue(_ value: Double, forKey key: String) { UserDefaults.standard.set(value, forKey: key) }
 }
-@propertyWrapper
-public struct AppStorage<Value>: AnyStateStorageProvider {
-    private let writeValue: (Value) -> Void
-    public let storage: StateStorage<Value>
-    public init(wrappedValue d: Value, _ key: String) where Value: IceCubesAppStorageValue {
-        writeValue = { Value.writeAppStorageValue($0, forKey: key) }
-        storage = StateStorage(Value.readAppStorageValue(forKey: key) ?? d)
-    }
-    public init(wrappedValue d: Value, _ key: String) where Value: RawRepresentable, Value.RawValue: IceCubesAppStorageValue {
-        writeValue = { Value.RawValue.writeAppStorageValue($0.rawValue, forKey: key) }
-        if let rv = Value.RawValue.readAppStorageValue(forKey: key), let v = Value(rawValue: rv) { storage = StateStorage(v) } else { storage = StateStorage(d) }
-    }
-    public var wrappedValue: Value {
-        get { storage.value }
-        nonmutating set { writeValue(newValue); storage.setValue(newValue) }
-    }
-    public var projectedValue: Binding<Value> {
-        Binding(get: { storage.value }, set: { nv in writeValue(nv); storage.setValue(nv) })
-    }
-    public var anyStorage: AnyStateStorage { storage }
+extension Data: IceCubesAppStorageValue {
+    public static func readAppStorageValue(forKey key: String) -> Data? { UserDefaults.standard.data(forKey: key) }
+    public static func writeAppStorageValue(_ value: Data, forKey key: String) { UserDefaults.standard.set(value, forKey: key) }
 }
+extension Optional: IceCubesAppStorageValue where Wrapped: IceCubesAppStorageValue {
+    public static func readAppStorageValue(forKey key: String) -> Optional<Wrapped>? {
+        Wrapped.readAppStorageValue(forKey: key)
+    }
+    public static func writeAppStorageValue(_ value: Optional<Wrapped>, forKey key: String) {
+        guard let wrapped = value else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        Wrapped.writeAppStorageValue(wrapped, forKey: key)
+    }
+}
+// NOTE: IceCubesShims used to carry its own `AppStorage` property wrapper.
+// QuillSwiftUICompatibility (re-exported through the SwiftUI shadow) now
+// declares the canonical one, and two same-named types made every
+// vendored-IceCubes `@AppStorage` ambiguous (type-lookup ambiguity can't
+// be solved with @_disfavoredOverload). The conformer sets are identical
+// (String/Bool/Int/Double/Data/Optional + RawRepresentable), so the
+// canonical wrapper serves the vendored sources directly. The
+// IceCubesAppStorageValue protocol above stays for SceneStorage and
+// friends.
 
-// Stub for the Models SwiftData `TagGroup` (excluded on Linux — SwiftData is
-// Apple-only). Env references it only as a navigation payload type, so a plain
-// class with the same surface suffices.
-public final class TagGroup: Equatable {
+// Linux replacements for IceCubes' SwiftData models that are excluded from the
+// vendored Models target. Keep these shapes aligned with upstream stored
+// properties so Query/FetchDescriptor/ModelContext can use QuillData.
+public final class TagGroup: PersistentModel, Equatable, Identifiable {
+    public var id: UUID
     public var title: String
     public var symbolName: String
     public var tags: [String]
     public var creationDate: Date
+
     public init(title: String, symbolName: String, tags: [String]) {
-        self.title = title; self.symbolName = symbolName; self.tags = tags; self.creationDate = Date()
+        self.id = UUID()
+        self.title = title
+        self.symbolName = symbolName
+        self.tags = tags
+        self.creationDate = Date()
     }
+
     public static func == (l: TagGroup, r: TagGroup) -> Bool {
-        l.title == r.title && l.symbolName == r.symbolName && l.tags == r.tags && l.creationDate == r.creationDate
+        l.id == r.id
+    }
+}
+
+public final class MetricsNotificationGroup: PersistentModel, Identifiable {
+    public var id: UUID
+    public var groupKey: String
+    public var type: String
+    public var notificationsCount: Int
+    public var mostRecentNotificationId: Int
+    public var latestPageNotificationAt: Date
+    public var dayStart: Date
+    public var statusId: String
+    public var accountId: String
+    public var server: String
+
+    public init(
+        groupKey: String,
+        type: String,
+        notificationsCount: Int,
+        mostRecentNotificationId: Int,
+        latestPageNotificationAt: Date,
+        dayStart: Date,
+        statusId: String,
+        accountId: String,
+        server: String
+    ) {
+        self.id = UUID()
+        self.groupKey = groupKey
+        self.type = type
+        self.notificationsCount = notificationsCount
+        self.mostRecentNotificationId = mostRecentNotificationId
+        self.latestPageNotificationAt = latestPageNotificationAt
+        self.dayStart = dayStart
+        self.statusId = statusId
+        self.accountId = accountId
+        self.server = server
+    }
+}
+
+public final class LocalTimeline: PersistentModel, Identifiable {
+    public var id: UUID
+    public var instance: String
+    public var creationDate: Date
+
+    public init(instance: String) {
+        self.id = UUID()
+        self.instance = instance
+        self.creationDate = Date()
+    }
+}
+
+@MainActor
+public final class Telemetry {
+    public static func setup() {}
+    public static func signal(_ event: String, parameters: [String: String] = [:]) {
+        _ = event
+        _ = parameters
+    }
+}
+
+public final class Draft: PersistentModel, Equatable, Identifiable {
+    public var id: UUID
+    public var content: String
+    public var creationDate: Date
+
+    public init(content: String) {
+        self.id = UUID()
+        self.content = content
+        self.creationDate = Date()
+    }
+
+    public static func == (lhs: Draft, rhs: Draft) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
+public final class RecentTag: PersistentModel, Equatable, Identifiable {
+    public var id: UUID
+    public var title: String
+    public var lastUse: Date
+
+    public init(title: String) {
+        self.id = UUID()
+        self.title = title
+        self.lastUse = Date()
+    }
+
+    public var formattedDate: String {
+        RelativeDateTimeFormatter().localizedString(for: lastUse, relativeTo: Date())
+    }
+
+    public static func == (lhs: RecentTag, rhs: RecentTag) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
+// Value-form `.mask(_:)` (SwiftUI's original signature), e.g. IceCubes
+// DisplaySettingsView's `.mask(LinearGradient(...))`. Lives HERE (icecubes-only,
+// force-imported via -import-module IceCubesShims) rather than in
+// DesignSystemSurfaceCompat: a second disfavored value-form mask in the shared
+// QuillSwiftUICompatibility module ties with QuillUI's value-form mask for
+// callers that import both (compat-module tests, generated quill-chat) and
+// yields "ambiguous use of 'mask'". IceCubes imports only the SwiftUI shim, so
+// it never sees QuillUI's — this is its sole value-form mask. Layout-neutral.
+public extension View {
+    @_disfavoredOverload
+    func mask<Mask: View>(alignment: Alignment = .center, _ mask: Mask) -> Self {
+        _ = alignment
+        _ = mask
+        return self
     }
 }
 #endif

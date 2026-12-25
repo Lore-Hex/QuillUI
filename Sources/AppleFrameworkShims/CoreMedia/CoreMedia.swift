@@ -175,6 +175,12 @@ public final class CMFormatDescription: @unchecked Sendable {
 
 public typealias CMVideoFormatDescription = CMFormatDescription
 public typealias CMAudioFormatDescription = CMFormatDescription
+
+/// Four-char media subtype (the codec/pixel-format code). Derived from the
+/// description's codecType when set; 0 otherwise.
+public func CMFormatDescriptionGetMediaSubType(_ desc: CMFormatDescription) -> FourCharCode {
+    desc.codecType ?? 0
+}
 public typealias CMAttachmentMode = UInt32
 
 public final class CMClock: @unchecked Sendable {
@@ -202,6 +208,12 @@ public struct CMTimeRange: Sendable, Equatable {
     public init(start: CMTime, duration: CMTime) {
         self.start = start
         self.duration = duration
+    }
+
+    public init(start: CMTime, end: CMTime) {
+        let timescale = start.timescale != 0 ? start.timescale : max(end.timescale, 1)
+        let seconds = max(0, end.seconds - start.seconds)
+        self.init(start: start, duration: CMTime(seconds: seconds, preferredTimescale: timescale))
     }
 }
 

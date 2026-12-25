@@ -309,4 +309,3 @@ public struct TelegramCore_TelegramGroup: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

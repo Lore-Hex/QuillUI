@@ -198,4 +198,3 @@ public struct TelegramCore_TelegramUser: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

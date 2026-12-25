@@ -1,4 +1,5 @@
 import Foundation
+import QuillKit
 import SwiftOpenUI
 
 // SwiftUI's `OpenURLAction` lives here (rather than in QuillUI) so it is
@@ -6,11 +7,11 @@ import SwiftOpenUI
 // — and to vendored real source via the SwiftUI shim, which re-exports this
 // module. Vendored apps (e.g. the IceCubes Router) use the nested `Result` as
 // a url-handler return type.
-public struct OpenURLAction: Sendable {
+public struct OpenURLAction: @unchecked Sendable {
     /// The outcome a URL handler reports back to `openURL`. Mirrors SwiftUI's
     /// `OpenURLAction.Result`.
-    public struct Result: Sendable {
-        enum Kind: Sendable { case handled, discarded, systemAction(URL?) }
+    public struct Result: Sendable, Equatable {
+        enum Kind: Sendable, Equatable { case handled, discarded, systemAction(URL?) }
         let kind: Kind
         private init(_ kind: Kind) { self.kind = kind }
 
@@ -24,30 +25,35 @@ public struct OpenURLAction: Sendable {
         public static func systemAction(_ url: URL?) -> Result { Result(.systemAction(url)) }
     }
 
-    private let handler: @Sendable (URL) -> Bool
+    private let handler: @Sendable (URL) -> Result
 
-    public init(handler: @escaping @Sendable (URL) -> Bool = OpenURLAction.defaultHandler) {
-        self.handler = handler
+    public init(handler: @escaping @MainActor (URL) -> Result = OpenURLAction.defaultHandler) {
+        self.handler = { url in
+            MainActor.assumeIsolated {
+                handler(url)
+            }
+        }
+    }
+
+    public init(handler: @escaping @MainActor (URL) -> Bool) {
+        self.handler = { url in
+            MainActor.assumeIsolated {
+                handler(url) ? .handled : .discarded
+            }
+        }
     }
 
     @discardableResult
-    public func callAsFunction(_ url: URL) -> Bool {
+    public func callAsFunction(_ url: URL) -> Result {
         handler(url)
     }
 
-    public static func defaultHandler(_ url: URL) -> Bool {
+    @MainActor
+    public static func defaultHandler(_ url: URL) -> Result {
         #if os(Linux)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xdg-open")
-        process.arguments = [url.absoluteString]
-        do {
-            try process.run()
-            return true
-        } catch {
-            return false
-        }
+        return QuillWorkspace.open(url) ? .handled : .discarded
         #else
-        return false
+        return .discarded
         #endif
     }
 }

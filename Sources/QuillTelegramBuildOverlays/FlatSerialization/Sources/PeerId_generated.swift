@@ -47,4 +47,3 @@ public struct TelegramCore_PeerId_Mutable: FlatBufferObject {
   public var namespace: Int32 { return _accessor.readBuffer(of: Int32.self, at: 0) }
   public var id: Int64 { return _accessor.readBuffer(of: Int64.self, at: 8) }
 }
-

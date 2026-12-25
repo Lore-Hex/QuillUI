@@ -140,4 +140,3 @@ public struct TelegramCore_Media_TelegramMediaImage: FlatBufferObject, Verifiabl
     _v.finish()
   }
 }
-

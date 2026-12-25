@@ -140,4 +140,3 @@ public struct TelegramCore_TelegramPeerAccessHash: FlatBufferObject, Verifiable 
     _v.finish()
   }
 }
-

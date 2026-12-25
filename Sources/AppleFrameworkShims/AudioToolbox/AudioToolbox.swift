@@ -18,6 +18,12 @@ import QuillKit
 public typealias OSStatus = CoreFoundation.OSStatus
 
 public typealias SystemSoundID = UInt32
+/// On Apple platforms `AudioServicesCreateSystemSoundID` takes a CFURL and
+/// callers write `url as CFURL` (toll-free bridging). corelibs has no
+/// URL→CFURL bridge, so model CFURL as URL itself — the cast becomes an
+/// identity upcast and the shim function takes the URL directly
+/// (IceCubes' SoundEffectManager is the first consumer).
+public typealias CFURL = URL
 public typealias AudioFormatID = UInt32
 public typealias AudioFormatFlags = UInt32
 public typealias AudioChannelLayoutTag = UInt32
@@ -44,6 +50,8 @@ public let kAudioFormatFlagIsPacked: AudioFormatFlags = 1 << 3
 public let kAudioFormatFlagsNativeEndian: AudioFormatFlags = 0
 public let kAudioChannelLayoutTag_Mono: AudioChannelLayoutTag = 0x0064_0001
 public let kAudioUnitErr_FailedInitialization: OSStatus = -10875
+public let kAudioFileInvalidFileError: OSStatus = -43
+public let kAudioFileStreamError_InvalidFile: OSStatus = -43
 
 public let kAudioUnitType_Output: UInt32 = 0x6175_6f75 // "auou"
 public let kAudioUnitType_FormatConverter: UInt32 = 0x6175_6663 // "aufc"

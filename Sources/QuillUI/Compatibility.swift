@@ -136,93 +136,6 @@ public extension View {
 }
 
 #else
-public struct QuillPlatformColor: @unchecked Sendable {
-    public let color: Color
-
-    public init(_ color: Color) {
-        self.color = color
-    }
-
-    public static var label: QuillPlatformColor { QuillPlatformColor(.black) }
-    public static var black: QuillPlatformColor { QuillPlatformColor(.black) }
-    public static var white: QuillPlatformColor { QuillPlatformColor(.white) }
-    public static var systemGray: QuillPlatformColor { QuillPlatformColor(.gray) }
-    public static var systemGray2: QuillPlatformColor { QuillPlatformColor(Color(red: 0.68, green: 0.68, blue: 0.70)) }
-    public static var systemBlue: QuillPlatformColor { QuillPlatformColor(Color(red: 0.00, green: 0.48, blue: 1.00)) }
-    public static var systemRed: QuillPlatformColor { QuillPlatformColor(Color(red: 1.00, green: 0.23, blue: 0.19)) }
-    public static var pink: QuillPlatformColor { QuillPlatformColor(.pink) }
-}
-
-public extension Color {
-    enum RGBColorSpace {
-        case sRGB
-    }
-
-    init(_ platformColor: QuillPlatformColor) {
-        self = platformColor.color
-    }
-
-    init(_ colorSpace: RGBColorSpace, red: Double, green: Double, blue: Double, opacity: Double = 1.0) {
-        self.init(red: red, green: green, blue: blue, opacity: opacity)
-    }
-
-    // SwiftOpenUI ships its own `Color.init(hex:)` — don't redeclare on
-    // Linux. (The macOS variant at the top of this file is gated to
-    // Apple platforms where SwiftUI lacks it.)
-
-    init(rgba: UInt32) {
-        self.init(
-            red: Double((rgba >> 24) & 0xff) / 255.0,
-            green: Double((rgba >> 16) & 0xff) / 255.0,
-            blue: Double((rgba >> 8) & 0xff) / 255.0,
-            opacity: Double(rgba & 0xff) / 255.0
-        )
-    }
-
-    init(light: Color, dark: Color) {
-        self = light
-    }
-
-    init(_ assetName: String) {
-        self = Self.assetColor(named: assetName)
-    }
-
-    static var foreground: Color { primary }
-    static var label: Color { Color(.label) }
-    static var labelCustom: Color { Color("label") }
-    static var systemGray: Color { Color(.systemGray) }
-    static var systemGray2: Color { Color(.systemGray2) }
-    static var systemBlue: Color { Color(.systemBlue) }
-    static var systemRed: Color { Color(.systemRed) }
-    static var grayCustom: Color { Color("grayCustom") }
-    static var gray2Custom: Color { Color("gray2Custom") }
-    static var gray3Custom: Color { Color("gray3Custom") }
-    static var gray4Custom: Color { Color("gray4Custom") }
-    static var gray5Custom: Color { Color("gray5Custom") }
-    static var bgCustom: Color { Color("bgCustom") }
-
-    private static func assetColor(named name: String) -> Color {
-        switch name {
-        case "label":
-            return Color(red: 0.12, green: 0.12, blue: 0.13)
-        case "grayCustom":
-            return Color(red: 0.56, green: 0.56, blue: 0.58)
-        case "gray2Custom":
-            return Color(red: 0.68, green: 0.68, blue: 0.70)
-        case "gray3Custom":
-            return Color(red: 0.78, green: 0.78, blue: 0.80)
-        case "gray4Custom":
-            return Color(red: 0.86, green: 0.86, blue: 0.88)
-        case "gray5Custom":
-            return Color(red: 0.91, green: 0.91, blue: 0.94)
-        case "bgCustom":
-            return Color(red: 0.96, green: 0.96, blue: 0.97)
-        default:
-            return .primary
-        }
-    }
-}
-
 // MARK: - Compatibility diagnostics
 
 @inline(__always)
@@ -250,7 +163,6 @@ fileprivate func recordCompatibilityWarning(_ operation: String, message: String
 }
 
 public typealias QuillPlatformImage = RSImage
-public typealias PlatformImage = RSImage
 
 public extension QuillPlatformImage {
     func convertImageToBase64String() -> String {
@@ -342,6 +254,21 @@ public extension RSImage {
     /// TIFF input, so callers should rely on "valid TIFF bytes out" rather than
     /// byte-for-byte equality across platforms.
     var tiffRepresentation: Data? {
+        if let cgImage,
+           let pixels = cgImage.quillBGRAPixels,
+           cgImage.width > 0,
+           cgImage.height > 0,
+           cgImage.quillBytesPerRow >= cgImage.width * 4,
+           let tiff = quillEncodeBGRAPixelsToImageData(
+            pixels,
+            width: cgImage.width,
+            height: cgImage.height,
+            bytesPerRow: cgImage.quillBytesPerRow,
+            format: .tiff
+           ) {
+            return tiff
+        }
+
         guard let data else { return nil }
         switch QuillImageFormatDetector.detect(data) {
         case .tiff:
@@ -443,16 +370,16 @@ public enum QuillImageFormatDetector {
 }
 
 public extension Image {
-    func render() -> PlatformImage? {
+    func render() -> QuillPlatformImage? {
         if case .filePath(let path) = source,
            let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
            !data.isEmpty {
-            return PlatformImage(data: data)
+            return QuillPlatformImage(data: data)
         }
 
-        let renderer = SwiftOpenUI.ImageRenderer(content: self)
+        let renderer = SwiftOpenUI.OpenUIImageRenderer(content: self)
         if let data = renderer.platformImage?.data,
-           let image = PlatformImage(data: data) {
+           let image = QuillPlatformImage(data: data) {
             return image
         }
 
@@ -470,41 +397,13 @@ public struct PlainListStyle: Sendable {
     public init() {}
 }
 
-public enum ButtonRole {
-    case cancel
-    case destructive
-}
+// `ButtonRole` and the core role-taking Button inits live in SwiftOpenUI so
+// renderers and compatibility walkers can preserve semantic metadata. Extra
+// LocalizedStringKey convenience overloads live in QuillSwiftUICompatibility,
+// which QuillUI re-exports.
 
-public extension Button where Label == Text {
-    init(_ title: String, role: ButtonRole?, action: @escaping () -> Void) {
-        self.init(title, action: action)
-    }
-}
-
-public extension Button {
-    init(role: ButtonRole?, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
-        self.init(action: action, label: label)
-    }
-}
-
-public extension TextField {
-    init(_ title: String, text: Binding<String>, axis: Axis) {
-        self.init(title, text: text)
-    }
-
-    init(_ title: String, text: Binding<String>, onCommit: @escaping () -> Void) {
-        self.init(title, text: text)
-    }
-}
-
-public extension Axis {
-    struct Set: OptionSet, Sendable {
-        public let rawValue: Int
-        public init(rawValue: Int) { self.rawValue = rawValue }
-        public static let horizontal = Set(rawValue: Axis.horizontal.rawValue)
-        public static let vertical = Set(rawValue: Axis.vertical.rawValue)
-    }
-}
+// Axis.Set is the fork's typealias (Axis itself is the OptionSet) —
+// the old nested struct here competed with it and was removed.
 
 public struct LayoutPriority: Equatable, Sendable, ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral {
     public var rawValue: Double
@@ -554,17 +453,6 @@ private final class QuillImageDataCache: @unchecked Sendable {
 }
 
 public extension Image {
-    init(_ name: String) {
-        if let path = QuillResourceLookup.path(
-            forResource: name,
-            candidateExtensions: QuillResourceLookup.commonImageExtensions
-        ) {
-            self.init(filePath: path)
-        } else {
-            self.init(resource: name)
-        }
-    }
-
     init(data: Data) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("QuillUIImages", isDirectory: true)
@@ -581,13 +469,6 @@ public extension Image {
         }
         let fileURL = QuillImageDataCache.shared.materialize(data, in: directory)
         self.init(filePath: fileURL.path)
-    }
-}
-
-public extension Binding {
-    func animation(_ animation: Animation? = nil) -> Binding<Value> {
-        recordCompatibilityFallback("Binding.animation")
-        return self
     }
 }
 
@@ -653,11 +534,7 @@ public extension View {
         }
     }
 
-    func listStyle(_ style: PlainListStyle) -> Self {
-        recordCompatibilityFallback("listStyle(PlainListStyle)")
-        return self
-    }
-
+    @_disfavoredOverload
     @ViewBuilder
     func quillGTKSizeRequest(width: Int = -1, height: Int = -1) -> some View {
         #if os(Linux)

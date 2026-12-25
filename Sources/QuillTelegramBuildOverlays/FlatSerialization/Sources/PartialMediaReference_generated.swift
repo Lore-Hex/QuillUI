@@ -357,4 +357,3 @@ public struct TelegramCore_PartialMediaReference: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

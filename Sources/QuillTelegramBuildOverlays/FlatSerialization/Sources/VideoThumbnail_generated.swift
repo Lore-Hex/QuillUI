@@ -50,4 +50,3 @@ public struct TelegramCore_VideoThumbnail: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

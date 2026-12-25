@@ -101,4 +101,3 @@ public struct TelegramCore_TelegramMediaImageRepresentation: FlatBufferObject, V
     _v.finish()
   }
 }
-

@@ -54,21 +54,31 @@ public struct UTType: Hashable, Sendable {
     public static let json = UTType("public.json")!
     public static let url = UTType("public.url")!
     public static let fileURL = UTType("public.file-url")!
+    public static let aliasFile = UTType("com.apple.alias-file")!
     public static let directory = UTType("public.directory")!
     public static let folder = UTType("public.folder")!
+    public static let sourceCode = UTType("public.source-code")!
+    public static let propertyList = UTType("com.apple.property-list")!
     public static let image = UTType("public.image")!
     public static let png = UTType("public.png")!
     public static let jpeg = UTType("public.jpeg")!
+    public static let dng = UTType("com.adobe.raw-image")!
     public static let tiff = UTType("public.tiff")!
     public static let gif = UTType("com.compuserve.gif")!
     public static let heic = UTType("public.heic")!
     public static let heif = UTType("public.heif")!
     public static let webP = UTType("org.webmproject.webp")!
+    public static let jpegxl = UTType("public.jpeg-xl")!
+    public static let vCard = UTType("public.vcard")!
     public static let movie = UTType("public.movie")!
+    public static let video = UTType("public.video")!
     public static let mpeg4Movie = UTType("public.mpeg-4")!
+    public static let quickTimeMovie = UTType("com.apple.quicktime-movie")!
     public static let audio = UTType("public.audio")!
     public static let mp3 = UTType("public.mp3")!
+    public static let mpeg4Audio = UTType("public.mpeg-4-audio")!
     public static let pdf = UTType("com.adobe.pdf")!
+    public static let font = UTType("public.font")!
 
     public var preferredFilenameExtension: String? {
         Self.preferredFilenameExtensionsByIdentifier[identifier]
@@ -118,10 +128,14 @@ public struct UTType: Hashable, Sendable {
         UTType.heif.identifier: [UTType.image.identifier],
         UTType.webP.identifier: [UTType.image.identifier],
         UTType.movie.identifier: [UTType.data.identifier],
-        UTType.mpeg4Movie.identifier: [UTType.movie.identifier],
+        UTType.video.identifier: [UTType.movie.identifier],
+        UTType.mpeg4Movie.identifier: [UTType.video.identifier],
+        UTType.quickTimeMovie.identifier: [UTType.video.identifier],
         UTType.audio.identifier: [UTType.data.identifier],
         UTType.mp3.identifier: [UTType.audio.identifier],
-        UTType.pdf.identifier: [UTType.data.identifier]
+        UTType.mpeg4Audio.identifier: [UTType.audio.identifier],
+        UTType.pdf.identifier: [UTType.data.identifier],
+        UTType.font.identifier: [UTType.data.identifier]
     ]
 
     private static let typesByFilenameExtension: [String: UTType] = [
@@ -142,9 +156,14 @@ public struct UTType: Hashable, Sendable {
         "xml": .xml,
         "url": .url,
         "pdf": .pdf,
+        "otf": .font,
+        "ttf": .font,
+        "ttc": .font,
         "json": .json,
         "mp4": .mpeg4Movie,
-        "mp3": .mp3
+        "mov": .quickTimeMovie,
+        "mp3": .mp3,
+        "m4a": .mpeg4Audio
     ]
 
     private static let preferredFilenameExtensionsByIdentifier: [String: String] = [
@@ -163,8 +182,10 @@ public struct UTType: Hashable, Sendable {
         UTType.heif.identifier: "heif",
         UTType.webP.identifier: "webp",
         UTType.mpeg4Movie.identifier: "mp4",
+        UTType.quickTimeMovie.identifier: "mov",
         UTType.mp3.identifier: "mp3",
-        UTType.pdf.identifier: "pdf"
+        UTType.pdf.identifier: "pdf",
+        UTType.font.identifier: "ttf"
     ]
 
     private static let preferredMIMETypesByIdentifier: [String: String] = [
@@ -182,6 +203,7 @@ public struct UTType: Hashable, Sendable {
         UTType.heif.identifier: "image/heif",
         UTType.webP.identifier: "image/webp",
         UTType.mpeg4Movie.identifier: "video/mp4",
+        UTType.quickTimeMovie.identifier: "video/quicktime",
         UTType.mp3.identifier: "audio/mpeg",
         UTType.pdf.identifier: "application/pdf"
     ]
@@ -210,10 +232,13 @@ public struct UTType: Hashable, Sendable {
         UTType.heif.identifier: "HEIF image",
         UTType.webP.identifier: "WebP image",
         UTType.movie.identifier: "movie",
+        UTType.video.identifier: "video",
         UTType.mpeg4Movie.identifier: "MPEG-4 movie",
+        UTType.quickTimeMovie.identifier: "QuickTime movie",
         UTType.audio.identifier: "audio",
         UTType.mp3.identifier: "MP3 audio",
-        UTType.pdf.identifier: "PDF"
+        UTType.pdf.identifier: "PDF",
+        UTType.font.identifier: "font"
     ]
 
     private static let typesByMIMEType: [String: UTType] = [
@@ -234,7 +259,10 @@ public struct UTType: Hashable, Sendable {
         "video/mp4": .mpeg4Movie,
         "audio/mpeg": .mp3,
         "audio/mp3": .mp3,
-        "application/pdf": .pdf
+        "application/pdf": .pdf,
+        "font/otf": .font,
+        "font/ttf": .font,
+        "font/collection": .font
     ]
 
     private static func normalizedFilenameExtension(_ filenameExtension: String) -> String? {
@@ -249,4 +277,5 @@ public struct UTType: Hashable, Sendable {
         return normalized.isEmpty ? nil : normalized
     }
 }
+
 #endif

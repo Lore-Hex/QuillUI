@@ -52,4 +52,3 @@ public struct TelegramCore_MessageId_Mutable: FlatBufferObject {
   public var namespace: Int32 { return _accessor.readBuffer(of: Int32.self, at: 16) }
   public var id: Int32 { return _accessor.readBuffer(of: Int32.self, at: 20) }
 }
-

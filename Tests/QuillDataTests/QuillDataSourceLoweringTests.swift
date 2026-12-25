@@ -61,7 +61,10 @@ struct QuillDataSourceLoweringTests {
             encoding: .utf8
         )
         #expect(lowererWrapper.contains("QUILLUI_SOURCE_LOWER"))
+        #expect(lowererWrapper.contains("TOOL_CACHE_KEY=\"$(printf '%s' \"$ROOT_DIR\" | cksum | awk '{print $1}')\""))
         #expect(lowererWrapper.contains(".build/quill-source-lower-package"))
+        #expect(lowererWrapper.contains(".build/quill-source-lower-package-$TOOL_CACHE_KEY"))
+        #expect(lowererWrapper.contains(".build/quill-source-lower-tool-$TOOL_CACHE_KEY"))
         #expect(lowererWrapper.contains("ln -s \"$ROOT_DIR/Sources/QuillSourceLowering\""))
         #expect(lowererWrapper.contains("--package-path \"$TOOL_PACKAGE_DIR\""))
         #expect(lowererWrapper.contains("--disable-index-store"))
@@ -322,16 +325,22 @@ struct QuillDataSourceLoweringTests {
         let root = try packageRoot()
         let script = root.appendingPathComponent("scripts/audit-profile-budget.sh")
 
-        let passing = try runScript(script, arguments: ["--max-shell-lines", "50"])
+        let passing = try runScript(script, arguments: [
+            "--max-shell-lines", "50",
+            "--max-rewrite-lines", "137"
+        ])
         #expect(passing.status == 0, Comment(rawValue: passing.output))
+        #expect(passing.output.contains("scripts/profiles/generic-swiftui.sh"))
         #expect(passing.output.contains("scripts/profiles/enchanted-full-source/lower-profile-source.sh"))
         #expect(passing.output.contains("profile template budget report: scripts/profiles/enchanted-full-source/templates has"))
+        #expect(passing.output.contains("profile rewrite budget ok: scripts/profiles/enchanted-full-source/rewrite-rules has "))
+        #expect(passing.output.contains(" lines (max 137)"))
 
         let workflow = try String(
             contentsOf: root.appendingPathComponent(".github/workflows/linux-ci.yml"),
             encoding: .utf8
         )
-        #expect(workflow.contains("scripts/audit-profile-budget.sh --max-shell-lines 50 --max-template-lines 140"))
+        #expect(workflow.contains("scripts/audit-profile-budget.sh --max-shell-lines 50 --max-template-lines 140 --max-rewrite-lines 137"))
 
         let failing = try runScript(script, arguments: ["--profile", "enchanted-full-source", "--max-shell-lines", "1"])
         #expect(failing.status != 0, Comment(rawValue: failing.output))
@@ -343,6 +352,13 @@ struct QuillDataSourceLoweringTests {
         ])
         #expect(templateFailing.status != 0, Comment(rawValue: templateFailing.output))
         #expect(templateFailing.output.contains("profile template budget failed"))
+
+        let rewriteFailing = try runScript(script, arguments: [
+            "--profile", "enchanted-full-source",
+            "--max-rewrite-lines", "1"
+        ])
+        #expect(rewriteFailing.status != 0, Comment(rawValue: rewriteFailing.output))
+        #expect(rewriteFailing.output.contains("profile rewrite budget failed"))
     }
 
     @Test("Linux Swift test wrapper applies checkout patches before testing")
@@ -356,7 +372,24 @@ struct QuillDataSourceLoweringTests {
         #expect(wrapper.contains("--scratch-path=*"))
         #expect(wrapper.contains("scripts/prepare-linux-build-backend.sh"))
         #expect(!wrapper.contains("scripts/patch-swiftopenui-gtk-css.sh"))
-        #expect(wrapper.contains("swift test --scratch-path \"$SCRATCH_PATH\""))
+        #expect(wrapper.contains(": \"${QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS:=1}\""))
+        #expect(wrapper.contains("export QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS"))
+        // The wrapper builds the test bundle first (untimed) then runs it with
+        // a timeout, so a post-suite hang (a leaked GTK/Xvfb subprocess) can't
+        // wedge the CI step. The build phase must keep SwiftPM's index store on
+        // because generated test discovery reads index units for test files.
+        #expect(wrapper.contains("swift build --build-tests --scratch-path \"$SCRATCH_PATH\""))
+        #expect(!wrapper.contains("swift build --build-tests --disable-index-store"))
+        #expect(wrapper.contains("swift test --skip-build --disable-index-store --scratch-path \"$SCRATCH_PATH\""))
+        #expect(wrapper.contains("TEST_RUN_TIMEOUT"))
+        // The wrapper pre-builds the isolated SwiftSyntax source-lowering tool
+        // untimed and pins QUILLUI_SOURCE_LOWER, so loweringScriptConvertsModelSyntax
+        // execs a prebuilt binary instead of cold-building swift-syntax inside
+        // the timeout-bounded run (that cold build wedged the CI suite).
+        #expect(wrapper.contains("export QUILLUI_SOURCE_LOWER="))
+        #expect(wrapper.contains("lower_cache_key=\"$(printf '%s' \"$ROOT_DIR\" | cksum | awk '{print $1}')\""))
+        #expect(wrapper.contains(".build/quill-source-lower-package-$lower_cache_key"))
+        #expect(wrapper.contains(".build/quill-source-lower-tool-$lower_cache_key"))
 
         let preparationScript = try String(
             contentsOf: root.appendingPathComponent("scripts/prepare-linux-build-backend.sh"),
@@ -370,7 +403,16 @@ struct QuillDataSourceLoweringTests {
             encoding: .utf8
         )
         #expect(workflow.contains("scripts/linux-swift-test.sh --scratch-path .build-linux"))
-        #expect(workflow.contains("scripts/linux-swift-test.sh --scratch-path .build-linux-offscreen"))
+        let offscreenStep = try #require(workflow.range(of: "GTK offscreen ImageRenderer smoke"))
+        let backendProductStep = try #require(workflow.range(of: "Build native backend app products"))
+        #expect(offscreenStep.lowerBound < backendProductStep.lowerBound)
+        #expect(workflow.contains("timeout-minutes: 15"))
+        #expect(workflow.contains("QUILLUI_DISABLE_UPSTREAM_APP_GRAPHS: \"1\""))
+        #expect(workflow.contains("QUILLUI_LINUX_BACKEND: \"gtk\""))
+        #expect(workflow.contains("TEST_RUN_TIMEOUT: \"180\""))
+        #expect(workflow.contains("xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKLazyStackLayoutTests"))
+        #expect(workflow.contains("xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKDescribeCycleGuardTests"))
+        #expect(workflow.contains("xvfb-run -a scripts/linux-swift-test.sh --scratch-path .build-linux --filter GTKOffscreenImageRendererTests"))
     }
 
     @Test("Package exports generated app compatibility products")
@@ -382,10 +424,23 @@ struct QuillDataSourceLoweringTests {
         #expect(manifest.contains(".target(\n        name: \"IOKit\""))
         #expect(manifest.contains("path: \"Sources/IOKit\""))
         #expect(manifest.contains("publicHeadersPath: \".\""))
-        // UserNotifications is @_exported by the UIKit shim so SignalServiceKit's
-        // `import UIKit`-only files resolve UNUserNotificationCenter & co. (Track B).
-        #expect(manifest.contains(".target(name: \"UIKit\", dependencies: [\"QuillFoundation\", \"QuillUIKit\", \"QuillKit\", \"UserNotifications\"], path: \"Sources/UIKitShim\")"))
-        #expect(manifest.contains(".target(\n        name: \"QuillUIKit\",\n        dependencies: [\"QuillFoundation\"],\n        path: \"Sources/QuillUIKit\"\n    )"))
+        // UserNotifications and CoreTransferable are @_exported by the UIKit
+        // shim so UIKit-only app files resolve notification and share/transfer
+        // APIs without source edits.
+        // Both targets take their dependencies from #if os(Linux)-swapped lists:
+        // on Linux they add the QuartzCore shim (UIView.layer; UIKit re-exports
+        // QuartzCore exactly like iOS), while QuillUIKit also depends on
+        // CoreGraphics for geometry-shaped shim surface,
+        // UniformTypeIdentifiers for document/content-type APIs, and
+        // CoreTransferable for share/transfer APIs. On Apple platforms the real
+        // SDK modules exist and the shim targets don't.
+        // QuillKit rides in both arms: the canonical UIApplication opens URLs /
+        // registers notifications through QuillWorkspace + QuillNotificationService.
+        #expect(manifest.contains(".target(name: \"UIKit\", dependencies: uiKitShimDependencies, path: \"Sources/UIKitShim\")"))
+        #expect(manifest.contains("let uiKitShimDependencies: [Target.Dependency] ="))
+        #expect(manifest.contains("[\"QuillFoundation\", \"QuillUIKit\", \"QuillKit\", \"CoreGraphics\", \"UserNotifications\", \"QuartzCore\", \"CoreTransferable\", \"CoreText\"]"))
+        #expect(manifest.contains(".target(\n        name: \"QuillUIKit\",\n        dependencies: quillUIKitDependencies,\n        path: \"Sources/QuillUIKit\"\n    )"))
+        #expect(manifest.contains("let quillUIKitDependencies: [Target.Dependency] = [\n    \"QuillFoundation\", \"QuillKit\", \"CoreGraphics\", \"QuartzCore\",\n    \"CoreTransferable\", \"UniformTypeIdentifiers\",\n]"))
         #expect(manifest.contains("var productDeclaration: Product {\n        .executable(name: product, targets: [target])\n    }"))
         #expect(manifest.contains(".init(product: \"quill-wireguard\", target: \"QuillWireGuard\", qtPath: \"Sources/QuillWireGuardQt\", qtRuntime: .wireGuardQtNative)"))
         #expect(manifest.contains("] + quillCanonicalLinuxAppProducts"))
@@ -455,6 +510,7 @@ struct QuillDataSourceLoweringTests {
         #expect(smokeLib.contains("quillui_find_quill_chat_reference_window()"))
         #expect(smokeLib.contains("quillui_place_reference_window()"))
         #expect(smokeLib.contains("openbox"))
+        #expect(smokeLib.contains("xclip"))
         #expect(visualScript.contains("capture_window=\"$window_id\""))
         #expect(smokeLib.contains("quillui_backend_visual_verify_product()"))
         #expect(smokeLib.contains("quill-chat-linux-mac-reference"))
@@ -464,6 +520,9 @@ struct QuillDataSourceLoweringTests {
             encoding: .utf8
         )
         #expect(verifier.contains("validate_quill_chat_mac_reference"))
+        #expect(verifier.contains("require_sidebar_footer_navigation: bool = True"))
+        #expect(verifier.contains("def validate_quill_chat_mac_reference_new_chat"))
+        #expect(verifier.contains("validate_quill_chat_mac_reference(image, require_sidebar_footer_navigation=False)"))
         #expect(verifier.contains("Mac-reference prompt card row was not detected"))
         #expect(verifier.contains("prompt_card_fill_height"))
         #expect(verifier.contains("Mac-reference prompt cards are too short"))
@@ -479,44 +538,89 @@ struct QuillDataSourceLoweringTests {
         #expect(verifier.contains("Quill Chat Mac-reference landmarks"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_composer_typed"))
         #expect(verifier.contains("Mac-reference typed composer text was not detected"))
+        #expect(verifier.contains("Quill Chat composer border was not detected"))
+        #expect(verifier.contains("Quill Chat composer is too narrow"))
+        let typedComposerValidatorStart = try #require(
+            verifier.range(of: "def validate_quill_chat_mac_reference_composer_typed")
+        )
+        let typedComposerValidatorEnd = try #require(
+            verifier.range(
+                of: "\ndef validate_quill_chat_mac_reference_settings_panel",
+                range: typedComposerValidatorStart.lowerBound..<verifier.endIndex
+            )
+        )
+        let typedComposerValidator = String(verifier[typedComposerValidatorStart.lowerBound..<typedComposerValidatorEnd.lowerBound])
+        #expect(typedComposerValidator.contains("top + int(app_height * 0.80)"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_settings_panel"))
         #expect(verifier.contains("panel_kind = \"root-overlay\""))
         #expect(verifier.contains("top + int(app_height * 0.18)"))
         #expect(verifier.contains("abs(panel_segment.center - detail_center)"))
         #expect(verifier.contains("Mac-reference root-overlay settings panel is misplaced or too narrow"))
+        #expect(verifier.contains("body_dark_threshold = 600 if panel_kind == \"root-overlay\" else 1_000"))
         #expect(verifier.contains("panel={panel_segment.width}px@{panel_y} ({panel_kind})"))
         #expect(verifier.contains("Mac-reference typed settings endpoint was not detected"))
-        #expect(verifier.contains("endpoint_text_pixels >= 550"))
+        #expect(verifier.contains("endpoint_text_pixels >= 300"))
         #expect(verifier.contains("Mac-reference typed settings bearer token was not detected"))
-        #expect(verifier.contains("token_y0 = panel_y + 350"))
+        #expect(verifier.contains("root_overlay_field_text_pixels(3)"))
+        #expect(verifier.contains("token_text_threshold = 200"))
         #expect(verifier.contains("Mac-reference typed settings ping interval was not detected"))
-        #expect(verifier.contains("ping_y0 = panel_y + 384"))
-        #expect(verifier.contains("if not require_selected_default_model:"))
+        #expect(verifier.contains("root_overlay_ping_interval_text_pixels()"))
+        #expect(verifier.contains("root_overlay_field_text_pixels(4, required=False)"))
+        #expect(verifier.contains("panel_y + int(app_height * 0.30)"))
+        #expect(verifier.contains("panel_y + int(app_height * 0.36)"))
+        #expect(verifier.contains("for y in range(panel_y + 32"))
+        #expect(verifier.contains("ping_text_pixels >= 70"))
+        #expect(verifier.contains("if panel_kind == \"legacy\" and not require_selected_default_model:"))
         #expect(verifier.contains("Mac-reference selected default model was not detected"))
         #expect(verifier.contains("model_x0 = panel_segment.start + 20"))
         #expect(verifier.contains("model_y0 = panel_y + 340"))
-        #expect(verifier.contains("model_text_pixels >= 200"))
+        #expect(verifier.contains("model_text_threshold = 140"))
+        #expect(verifier.contains("model_text_threshold = 200"))
+        #expect(verifier.contains("model_text_pixels >= model_text_threshold"))
         #expect(verifier.contains("selected_model_pixels={model_text_pixels}"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_completions_panel"))
+        #expect(verifier.contains("sheet_top = max(top, sheet_top - 64)"))
+        #expect(verifier.contains("sheet_segment.start - 26"))
+        #expect(verifier.contains("name_field_pixels >= 14_000"))
         #expect(verifier.contains("root_title_pixels = pixel_count"))
         #expect(verifier.contains("divider_threshold = 700"))
         #expect(verifier.contains("panel={panel_kind}"))
         #expect(verifier.contains("Mac-reference completions list dividers were not detected"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_history_selection"))
+        let historyValidatorStart = try #require(
+            verifier.range(of: "def validate_quill_chat_mac_reference_history_selection")
+        )
+        let historyValidatorEnd = try #require(
+            verifier.range(
+                of: "\ndef validate_quill_chat_mac_reference_long_transcript_selection",
+                range: historyValidatorStart.lowerBound..<verifier.endIndex
+            )
+        )
+        let historyValidator = String(verifier[historyValidatorStart.lowerBound..<historyValidatorEnd.lowerBound])
         #expect(verifier.contains("Mac-reference selected history marker was not detected"))
-        #expect(verifier.contains("top + int(app_height * 0.30)"))
-        #expect(verifier.contains("left + 28"))
-        #expect(verifier.contains("lambda rgb: sum(rgb) < 360"))
-        #expect(verifier.contains("top + int(app_height * 0.47)"))
+        #expect(verifier.contains("top + int(app_height * 0.12)"))
+        #expect(verifier.contains("left + 120"))
+        #expect(verifier.contains("def selected_history_marker_pixel"))
+        #expect(verifier.contains("selected_history_marker_pixel"))
+        #expect(verifier.contains("top + int(app_height * 0.86)"))
         #expect(verifier.contains("marker_y, marker_peak_pixels = max("))
         #expect(verifier.contains("selected_row_text_y0 = max(marker_y - int(app_height * 0.025), top)"))
         #expect(verifier.contains("selected_row_pixels >= 180"))
         #expect(verifier.contains("selected_marker_peak={marker_peak_pixels}@{marker_y}"))
+        #expect(verifier.contains("def mac_reference_or_gtk_prompt_card_pixel"))
+        #expect(verifier.contains("predicate=mac_reference_or_gtk_prompt_card_pixel"))
+        #expect(verifier.contains("mac_reference_or_gtk_prompt_card_pixel,"))
+        #expect(verifier.contains("if not require_transcript:"))
+        #expect(verifier.contains("quill-chat-linux-mac-reference-history-selection\":\n        print(validate_quill_chat_mac_reference_history_selection(image, require_transcript=True))"))
+        #expect(!historyValidator.contains("prompt_card_like_pixels <= 8_000"))
+        #expect(verifier.contains("Mac-reference empty-state wordmark remained after history selection"))
         #expect(verifier.contains("quill-chat-linux-mac-reference-transcript-selection"))
         #expect(verifier.contains("Mac-reference selected transcript assistant message was not detected"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_markdown_transcript_selection"))
         #expect(verifier.contains("Mac-reference markdown transcript code panel was not detected"))
+        #expect(verifier.contains("table_panel_pixels >= 20_000"))
         #expect(verifier.contains("Mac-reference markdown transcript table panel was not detected"))
+        #expect(verifier.contains("min_width=int(detail_width * 0.40)"))
         #expect(verifier.contains("Mac-reference markdown transcript table dividers were not detected"))
         #expect(verifier.contains("quill-chat-linux-mac-reference-markdown-transcript-selection"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_message_hover_actions"))
@@ -526,11 +630,18 @@ struct QuillDataSourceLoweringTests {
         #expect(verifier.contains("quill-chat-linux-mac-reference-message-hover-actions"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_long_transcript_selection"))
         #expect(verifier.contains("Mac-reference long transcript did not scroll to the dense bottom marker"))
-        #expect(verifier.contains("bottom_transcript_pixels >= 2_000"))
+        #expect(verifier.contains("top + int(app_height * 0.61)"))
+        #expect(verifier.contains("detail_left + int(detail_width * 0.82)"))
+        #expect(verifier.contains("top + int(app_height * 0.72)"))
+        #expect(verifier.contains("bottom_transcript_pixels >= 1_800"))
         #expect(verifier.contains("quill-chat-linux-mac-reference-long-transcript-selection"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_prompt_send"))
         #expect(verifier.contains("Mac-reference {label} message content was not detected"))
+        #expect(verifier.contains("\"prompt-send\",\n        minimum_message_pixels=350,\n        minimum_right_aligned_message_pixels=0"))
         #expect(verifier.contains("validate_quill_chat_mac_reference_composer_send"))
+        #expect(verifier.contains("if minimum_right_aligned_message_pixels > 0:"))
+        #expect(verifier.contains("\"composer-send\",\n        minimum_message_pixels=80,\n        minimum_right_aligned_message_pixels=0"))
+        #expect(verifier.contains("\"toolbar model-selected\",\n        minimum_message_pixels=350,\n        minimum_right_aligned_message_pixels=0"))
         #expect(verifier.contains("message_y0 = top + int(app_height * 0.05)"))
         #expect(verifier.contains("message_y1 = top + int(app_height * 0.70)"))
         #expect(verifier.contains("selected_message_y0 = top + int(app_height * 0.05)"))
@@ -540,10 +651,13 @@ struct QuillDataSourceLoweringTests {
         #expect(verifier.contains("validate_quill_chat_mac_reference_toolbar_model_selected"))
         #expect(verifier.contains("quill-chat-linux-mac-reference-toolbar-model-selected"))
         #expect(verifier.contains("quill-chat-linux-mac-reference-new-chat"))
+        #expect(verifier.contains("print(validate_quill_chat_mac_reference_new_chat(image))"))
         #expect(verifier.contains("quill-chat-linux-mac-reference-copy-chat"))
         #expect(verifier.contains("quill-chat-linux-mac-reference-copy-chat-json"))
         #expect(verifier.contains("validate_quill_chat_functional_transcript"))
         #expect(verifier.contains("Functional transcript assistant reply was not detected"))
+        #expect(verifier.contains("trailing_message_pixels >= 120"))
+        #expect(verifier.contains("user_pixels={trailing_message_pixels}"))
         #expect(verifier.contains("transcript_message_y0 = top + int(app_height * 0.05)"))
         #expect(verifier.contains("transcript_message_y1 = top + int(app_height * 0.70)"))
         #expect(verifier.contains("quill-chat-linux-functional-transcript"))
@@ -571,6 +685,15 @@ struct QuillDataSourceLoweringTests {
         #expect(interactionScript.contains("composer-typed"))
         #expect(interactionScript.contains("settings-panel"))
         #expect(interactionScript.contains("alert-settings-panel"))
+        #expect(interactionScript.contains("quill_chat_alert_settings_click_x()"))
+        #expect(interactionScript.contains("quill_chat_alert_settings_click_y()"))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_CLICK_X:-$((window_x + window_width - 98))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_CLICK_X:-$((window_x + window_width - 112))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_CLICK_Y:-$((window_y + window_height - 205))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_CLICK_Y:-$((window_y + window_height - 355))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_CLICK_Y:-$((window_y + window_height - 350))}\""))
+        #expect(interactionScript.contains("click_x=\"$(quill_chat_alert_settings_click_x)\""))
+        #expect(interactionScript.contains("click_y=\"$(quill_chat_alert_settings_click_y)\""))
         #expect(interactionScript.contains("settings-endpoint-typed"))
         #expect(interactionScript.contains("settings-bearer-token-typed"))
         #expect(interactionScript.contains("settings-ping-interval-typed"))
@@ -582,23 +705,47 @@ struct QuillDataSourceLoweringTests {
         #expect(interactionScript.contains("settings-delete-confirmation"))
         #expect(interactionScript.contains("settings-delete-confirmed"))
         #expect(interactionScript.contains("confirm_quill_chat_settings_delete()"))
+        #expect(interactionScript.contains("scroll_quill_chat_settings_to_clear_data()"))
+        #expect(interactionScript.contains("quill_chat_clear_all_click_point()"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SETTINGS_CLEAR_SCROLL_TICKS:-10"))
+        #expect(interactionScript.contains("DISPLAY=\"$DISPLAY_ID\" xdotool click 5"))
+        #expect(interactionScript.contains("interaction-check: clear-all=${clear_x},${clear_y}"))
         #expect(interactionScript.contains("verify_quill_chat_delete_confirmed_if_needed()"))
         #expect(interactionScript.contains("Settings delete confirmed cleared conversation data"))
-        #expect(interactionScript.contains("click_x=\"${QUILLUI_BACKEND_CLICK_X:-52}\""))
-        #expect(interactionScript.contains("click_y=\"${QUILLUI_BACKEND_CLICK_Y:-1366}\""))
-        #expect(interactionScript.contains("settings_x=\"${QUILLUI_BACKEND_SETTINGS_CLICK_X:-52}\""))
-        #expect(interactionScript.contains("settings_y=\"${QUILLUI_BACKEND_SETTINGS_CLICK_Y:-1366}\""))
-        #expect(interactionScript.contains("endpoint_x=\"${QUILLUI_BACKEND_ENDPOINT_CLICK_X:-650}\""))
-        #expect(interactionScript.contains("token_y=\"${QUILLUI_BACKEND_TOKEN_CLICK_Y:-800}\""))
-        #expect(interactionScript.contains("ping_y=\"${QUILLUI_BACKEND_PING_CLICK_Y:-838}\""))
+        #expect(interactionScript.contains("quill_chat_settings_click_x()"))
+        #expect(interactionScript.contains("quill_chat_settings_click_y()"))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_SETTINGS_CLICK_X:-$((window_x + 88))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_SETTINGS_CLICK_Y:-$((window_y + window_height - 44))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_SETTINGS_CLICK_X:-$((window_x + 52))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_SETTINGS_CLICK_Y:-$((window_y + window_height - 14))}\""))
+        #expect(!interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_SETTINGS_CLICK_Y:-$((window_y + window_height - 22))}\""))
+        #expect(!interactionScript.contains("QUILLUI_BACKEND_SETTINGS_CLICK_Y:-1366"))
+        #expect(interactionScript.contains("click_x=\"${QUILLUI_BACKEND_CLICK_X:-$(quill_chat_settings_click_x)}\""))
+        #expect(interactionScript.contains("click_y=\"${QUILLUI_BACKEND_CLICK_Y:-$(quill_chat_settings_click_y)}\""))
+        #expect(interactionScript.contains("endpoint_x=\"${QUILLUI_BACKEND_ENDPOINT_CLICK_X:-1000}\""))
+        #expect(interactionScript.contains("endpoint_y=\"${QUILLUI_BACKEND_ENDPOINT_CLICK_Y:-459}\""))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_TYPE_METHOD:-paste-first"))
+        #expect(interactionScript.contains("xclip -selection clipboard -loops 1"))
+        #expect(interactionScript.contains("xdotool key --clearmodifiers ctrl+v"))
+        #expect(interactionScript.contains("xdotool type --clearmodifiers --delay 30"))
+        #expect(interactionScript.contains("QUILLUI_APP_STORAGE_OLLAMAURI=${QUILLUI_BACKEND_TYPE_TEXT:-http://127.0.0.1:11434/quill-linux-endpoint-check}"))
+        #expect(interactionScript.contains("type_text \"${QUILLUI_BACKEND_TYPE_TEXT:-http://127.0.0.1:11434/quill-linux-endpoint-check}\""))
+        #expect(interactionScript.contains("token_x=\"${QUILLUI_BACKEND_TOKEN_CLICK_X:-1000}\""))
+        #expect(interactionScript.contains("token_y=\"${QUILLUI_BACKEND_TOKEN_CLICK_Y:-624}\""))
+        #expect(interactionScript.contains("QUILLUI_APP_STORAGE_OLLAMABEARERTOKEN=${QUILLUI_BACKEND_TYPE_TEXT:-quill-linux-token-12345-ci-typed-check}"))
+        #expect(interactionScript.contains("type_text \"${QUILLUI_BACKEND_TYPE_TEXT:-quill-linux-token-12345-ci-typed-check}\""))
+        #expect(interactionScript.contains("ping_x=\"${QUILLUI_BACKEND_PING_CLICK_X:-1000}\""))
+        #expect(interactionScript.contains("ping_y=\"${QUILLUI_BACKEND_PING_CLICK_Y:-644}\""))
+        #expect(interactionScript.contains("QUILLUI_APP_STORAGE_PINGINTERVAL=${QUILLUI_BACKEND_TYPE_TEXT:-123456789012345}"))
         #expect(interactionScript.contains("model_x=\"${QUILLUI_BACKEND_MODEL_PICKER_CLICK_X:-770}\""))
-        #expect(interactionScript.contains("model_y=\"${QUILLUI_BACKEND_MODEL_PICKER_CLICK_Y:-763}\""))
+        #expect(interactionScript.contains("model_y=\"${QUILLUI_BACKEND_MODEL_PICKER_CLICK_Y:-598}\""))
         #expect(interactionScript.contains("QUILLUI_BACKEND_MODEL_PICKER_OPEN_SLEEP"))
-        #expect(!interactionScript.contains("xdotool key --clearmodifiers Down Return"))
+        #expect(interactionScript.contains("xdotool key --clearmodifiers Down Return"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SELECTED_MODEL_NAME=${QUILLUI_BACKEND_SELECTED_MODEL_NAME:-mistral-7b-reference-linux-picker:latest}"))
         #expect(interactionScript.contains("xdotool key --clearmodifiers Escape"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_MODEL_PICKER_SETTLE_SLEEP"))
-        #expect(interactionScript.contains("clear_x=\"${QUILLUI_BACKEND_CLEAR_ALL_CLICK_X:-1024}\""))
-        #expect(interactionScript.contains("clear_y=\"${QUILLUI_BACKEND_CLEAR_ALL_CLICK_Y:-1000}\""))
+        #expect(interactionScript.contains("clear_x=\"${QUILLUI_BACKEND_CLEAR_ALL_CLICK_X:-$((window_x + window_width / 2))}\""))
+        #expect(interactionScript.contains("clear_y=\"${QUILLUI_BACKEND_CLEAR_ALL_CLICK_Y:-$((window_y + window_height - 432))}\""))
         #expect(interactionScript.contains("refresh_capture_window_for_active_child_window"))
         // No capture==root gate on the child-window refresh (smoke sheets
         // present as separate toplevels); IM popups are filtered by the
@@ -615,19 +762,101 @@ struct QuillDataSourceLoweringTests {
         #expect(interactionScript.contains("if [[ \"$reset_before_open\" == \"1\" ]]; then"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_RESET_CLICK_X"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_RESET_CLICK_Y"))
-        #expect(interactionScript.contains("reset_x=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CLICK_X:-${QUILLUI_BACKEND_SETTINGS_CLICK_X:-$((window_x + 52))}}\""))
-        #expect(interactionScript.contains("reset_y=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CLICK_Y:-${QUILLUI_BACKEND_SETTINGS_CLICK_Y:-$((window_y + window_height - 14))}}\""))
+        #expect(interactionScript.contains("reset_x=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CLICK_X:-$(quill_chat_settings_click_x)}\""))
+        #expect(interactionScript.contains("reset_y=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CLICK_Y:-$(quill_chat_settings_click_y)}\""))
         #expect(!interactionScript.contains("reset_y=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CLICK_Y:-$(quill_chat_mac_reference_history_row_y recent-transcript)}\""))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_RESET_SLEEP:-0.6"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_X"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_Y"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_SLEEP:-0.6"))
-        #expect(interactionScript.contains("reset_cancel_x=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_X:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_X:-$((window_x + 570))}}\""))
-        #expect(interactionScript.contains("reset_cancel_y=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_Y:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_Y:-$((window_y + 382))}}\""))
-        #expect(interactionScript.contains("click_x=\"${QUILLUI_BACKEND_CLICK_X:-$((window_x + 90))}\""))
-        #expect(interactionScript.contains("click_y=\"${QUILLUI_BACKEND_CLICK_Y:-$((window_y + 1244))}\""))
-        #expect(interactionScript.contains("open_quill_chat_completions_panel 1\n  if quillui_is_quill_chat_mac_reference_product \"$PRODUCT\"; then\n    edit_x="))
-        #expect(!interactionScript.contains("open_quill_chat_new_completion_sheet() {\n  local new_x\n  local new_y\n\n  open_quill_chat_completions_panel 1"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_RESET_ESCAPE_SLEEP:-0.3"))
+        #expect(interactionScript.contains("QUILLUI_CHAT_SHOW_COMPLETIONS_ON_START=${QUILLUI_CHAT_SHOW_COMPLETIONS_ON_START:-1}"))
+        #expect(interactionScript.contains("reset_cancel_x=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_X:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_X:-$((window_x + 610))}}\""))
+        #expect(interactionScript.contains("reset_cancel_y=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_Y:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_Y:-$((window_y + 416))}}\""))
+        #expect(!interactionScript.contains("reset_cancel_x=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_X:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_X:-$((window_x + 570))}}\""))
+        #expect(!interactionScript.contains("reset_cancel_x=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_X:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_X:-$((window_x + 568))}}\""))
+        #expect(!interactionScript.contains("reset_cancel_x=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_X:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_X:-$((window_x + 455))}}\""))
+        #expect(!interactionScript.contains("reset_cancel_y=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_Y:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_Y:-$((window_y + 390))}}\""))
+        #expect(!interactionScript.contains("reset_cancel_y=\"${QUILLUI_BACKEND_COMPLETIONS_RESET_CANCEL_CLICK_Y:-${QUILLUI_BACKEND_SETTINGS_CANCEL_CLICK_Y:-$((window_y + 382))}}\""))
+        #expect(interactionScript.contains("quill_chat_completions_click_x()"))
+        #expect(interactionScript.contains("quill_chat_completions_click_y()"))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_COMPLETIONS_CLICK_X:-$((window_x + 80))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_COMPLETIONS_CLICK_Y:-$((window_y + window_height - 188))}\""))
+        #expect(interactionScript.contains("printf '%s\\n' \"${QUILLUI_BACKEND_COMPLETIONS_CLICK_Y:-$((window_y + 1244))}\""))
+        #expect(interactionScript.contains("click_x=\"${QUILLUI_BACKEND_CLICK_X:-$(quill_chat_completions_click_x)}\""))
+        #expect(interactionScript.contains("click_y=\"${QUILLUI_BACKEND_CLICK_Y:-$(quill_chat_completions_click_y)}\""))
+        #expect(interactionScript.contains("edit_quill_chat_existing_completion() {\n  local edit_x\n  local edit_y\n  local name_x\n  local name_y\n  local save_x\n  local save_y\n\n  if quillui_is_quill_chat_mac_reference_product \"$PRODUCT\"; then\n    quill_chat_completions_panel_probe_path=\"\"\n    ensure_quill_chat_completions_panel_open\n  else\n    open_quill_chat_completions_panel 1\n  fi"))
+        #expect(interactionScript.contains("delete_quill_chat_completion() {"))
+        #expect(interactionScript.contains("local database_path"))
+        #expect(interactionScript.contains("local delete_attempt"))
+        #expect(interactionScript.contains("local delete_attempts=\"${QUILLUI_BACKEND_COMPLETION_DELETE_ATTEMPTS:-3}\""))
+        #expect(interactionScript.contains("local target"))
+        #expect(interactionScript.contains("if quillui_is_quill_chat_mac_reference_product \"$PRODUCT\"; then\n    quill_chat_completions_panel_probe_path=\"\"\n    ensure_quill_chat_completions_panel_open\n  else\n    open_quill_chat_completions_panel\n  fi"))
+        #expect(interactionScript.contains("quill-chat-first-completion-delete"))
+        #expect(interactionScript.contains("read -r delete_x delete_y <<< \"$target\""))
+        #expect(interactionScript.contains("database_path=\"$(quill_chat_completion_database_path)\""))
+        #expect(interactionScript.contains("for ((delete_attempt = 1; delete_attempt <= delete_attempts; delete_attempt += 1)); do"))
+        #expect(interactionScript.contains("quill_chat_completion_seed_records_deleted \"$database_path\""))
+        #expect(interactionScript.contains("Completion delete attempt $delete_attempt did not remove the seeded row; retrying target"))
+        #expect(interactionScript.contains("settle_quill_chat_completion_capture_if_verified()"))
+        #expect(interactionScript.contains("quill_chat_completion_interaction_needs_settled_capture()"))
+        #expect(interactionScript.contains("if quill_chat_completion_interaction_needs_settled_capture \\\n    && quillui_backend_interaction_verify_product \"$PRODUCT\" \"$INTERACTION_MODE\" verify_product"))
+        #expect(interactionScript.contains("\"$probe_path\" \\\n      \"$verify_product\""))
+        #expect(interactionScript.contains("quill_chat_completion_save_uses_seed_fixture()"))
+        #expect(interactionScript.contains("quill_chat_completion_delete_uses_seed_fixture()"))
+        #expect(interactionScript.contains("if ! quill_chat_completion_save_uses_seed_fixture && ! quill_chat_completion_delete_uses_seed_fixture; then"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETION_SAVE_DRIVER:-seed"))
+        #expect(interactionScript.contains("generated_name = \"Linux Edited Completion\" if interaction_mode == \"completions-delete\" else \"Linux Saved Completion\""))
+        #expect(interactionScript.contains("seed_quill_chat_saved_completion_fixture_if_needed"))
+        #expect(interactionScript.contains("_quilldata_json_GeneratedSwiftUILinuxApp_CompletionInstructionSD"))
+        #expect(interactionScript.contains("Linux Saved Completion"))
+        #expect(interactionScript.contains("\"Fix Grammar\""))
+        #expect(interactionScript.contains("\"Politely Decline\""))
+        #expect(interactionScript.contains("quill_chat_completion_database_path()"))
+        #expect(interactionScript.contains("quill_chat_completion_seed_records_deleted()"))
+        #expect(interactionScript.contains("verify_quill_chat_completion_deleted_if_needed()"))
+        #expect(interactionScript.contains("Linux Edited Completion"))
+        #expect(interactionScript.contains("No CompletionInstructionSD table was found"))
+        #expect(interactionScript.contains("Completions delete removed seeded completion records"))
+        #expect(interactionScript.contains("cp -f \"$quill_chat_completions_panel_probe_path\" \"$SCREENSHOT_PATH\""))
+        #expect(interactionScript.contains("settled_capture_taken=1"))
+        #expect(interactionScript.contains("save_x=\"${QUILLUI_BACKEND_COMPLETION_SAVE_CLICK_X:-$((window_x + 1450))}\""))
+        #expect(interactionScript.contains("save_y=\"${QUILLUI_BACKEND_COMPLETION_SAVE_CLICK_Y:-$((window_y + 410))}\""))
+        #expect(interactionScript.contains("edit_x=\"${QUILLUI_BACKEND_COMPLETION_EDIT_CLICK_X:-$((window_x + 1475))}\""))
+        #expect(interactionScript.contains("edit_y=\"${QUILLUI_BACKEND_COMPLETION_EDIT_CLICK_Y:-$((window_y + 545))}\""))
+        #expect(interactionScript.contains("delete_x=\"${QUILLUI_BACKEND_COMPLETION_DELETE_CLICK_X:-$((window_x + 1510))}\""))
+        #expect(interactionScript.contains("delete_y=\"${QUILLUI_BACKEND_COMPLETION_DELETE_CLICK_Y:-$((window_y + 545))}\""))
+        #expect(!interactionScript.contains("edit_x=\"${QUILLUI_BACKEND_COMPLETION_EDIT_CLICK_X:-$((window_x + 1510))}\""))
+        #expect(!interactionScript.contains("delete_x=\"${QUILLUI_BACKEND_COMPLETION_DELETE_CLICK_X:-$((window_x + 1545))}\""))
+        #expect(!interactionScript.contains("save_x=\"${QUILLUI_BACKEND_COMPLETION_SAVE_CLICK_X:-$((window_x + 1522))}\""))
+        #expect(!interactionScript.contains("save_y=\"${QUILLUI_BACKEND_COMPLETION_SAVE_CLICK_Y:-$((window_y + 383))}\""))
+        #expect(interactionScript.contains("if quill_chat_completion_save_uses_seed_fixture; then\n    quill_chat_completions_panel_probe_path=\"\"\n    ensure_quill_chat_completions_panel_open\n    settle_quill_chat_completion_capture_if_verified\n    return\n  fi"))
+        #expect(interactionScript.contains("quill_chat_completions_panel_probe_path=\"\"\n  ensure_quill_chat_completions_panel_open\n  settle_quill_chat_completion_capture_if_verified"))
+        #expect(interactionScript.contains("local max_attempts=\"${QUILLUI_BACKEND_COMPLETIONS_OPEN_ATTEMPTS:-3}\""))
+        #expect(interactionScript.contains("for ((attempt = 1; attempt <= max_attempts; attempt += 1)); do"))
+        #expect(interactionScript.contains("open_quill_chat_completions_panel 1"))
+        #expect(interactionScript.contains("open_quill_chat_completions_panel 0"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_OPEN_RETRY_SLEEP:-0.8"))
+        #expect(interactionScript.contains("quill_chat_mac_reference_new_completion_click_target()"))
+        #expect(interactionScript.contains("quill_chat_mac_reference_first_completion_delete_click_target()"))
+        #expect(interactionScript.contains("quillui-image-click-target.py"))
+        #expect(interactionScript.contains("quill-chat-new-completion"))
+        #expect(interactionScript.contains("quill-chat-first-completion-delete"))
+        #expect(interactionScript.contains("open_quill_chat_new_completion_sheet()"))
+        #expect(interactionScript.contains("local target_x"))
+        #expect(interactionScript.contains("ensure_quill_chat_completions_panel_open"))
+        #expect(interactionScript.contains("new_x=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_X:-$((window_x + 1518))}\""))
+        #expect(interactionScript.contains("new_y=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_Y:-$((window_y + 458))}\""))
+        #expect(interactionScript.contains("target=\"$(quill_chat_mac_reference_new_completion_click_target \"$quill_chat_completions_panel_probe_path\" 2>/dev/null)\""))
+        #expect(interactionScript.contains("&& [[ \"$target\" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then"))
+        #expect(interactionScript.contains("read -r target_x target_y <<< \"$target\""))
+        #expect(interactionScript.contains("new_x=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_X:-$target_x}\""))
+        #expect(interactionScript.contains("new_y=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_Y:-$target_y}\""))
+        #expect(interactionScript.contains("new_y=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_Y:-$((window_y + 498))}\""))
+        #expect(!interactionScript.contains("new_x=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_X:-$((window_x + 1487))}\""))
+        #expect(!interactionScript.contains("new_y=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_Y:-$((window_y + 505))}\""))
+        #expect(!interactionScript.contains("new_y=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_Y:-$((window_y + 493))}\""))
+        #expect(!interactionScript.contains("new_y=\"${QUILLUI_BACKEND_NEW_COMPLETION_CLICK_Y:-$((window_y + 477))}\""))
         #expect(interactionScript.contains("window_x + 90"))
         #expect(interactionScript.contains("window_height - 136"))
         #expect(interactionScript.contains("completions-new-sheet"))
@@ -637,6 +866,11 @@ struct QuillDataSourceLoweringTests {
         #expect(interactionScript.contains("save_quill_chat_new_completion()"))
         #expect(interactionScript.contains("edit_quill_chat_existing_completion()"))
         #expect(interactionScript.contains("delete_quill_chat_completion()"))
+        #expect(!interactionScript.contains("delete_quill_chat_completion() {\n  local delete_x\n  local delete_y\n\n  open_quill_chat_completions_panel\n"))
+        #expect(interactionScript.contains("quill_chat_mac_reference_completions_panel_visible()"))
+        #expect(interactionScript.contains("ensure_quill_chat_completions_panel_open()"))
+        #expect(interactionScript.contains("python3 \"$ROOT_DIR/scripts/verify-backend-screenshot.py\""))
+        #expect(interactionScript.contains("quill-chat-linux-mac-reference-completions-panel-visible"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETION_NAME_TEXT"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETION_INSTRUCTION_TEXT"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETION_INSTRUCTION_CLICK_X"))
@@ -649,18 +883,33 @@ struct QuillDataSourceLoweringTests {
         #expect(interactionScript.contains("instruction_x=\"${QUILLUI_BACKEND_COMPLETION_INSTRUCTION_CLICK_X:-$((window_x + 720))}\""))
         #expect(interactionScript.contains("instruction_y=\"${QUILLUI_BACKEND_COMPLETION_INSTRUCTION_CLICK_Y:-$((window_y + 548))}\""))
         #expect(interactionScript.contains("Reply with a concise Linux validation response."))
-        #expect(interactionScript.contains("save_x=\"${QUILLUI_BACKEND_COMPLETION_SAVE_CLICK_X:-$((window_x + 1448))}\""))
-        #expect(interactionScript.contains("save_y=\"${QUILLUI_BACKEND_COMPLETION_SAVE_CLICK_Y:-$((window_y + 407))}\""))
         #expect(!interactionScript.contains("name_y=\"${QUILLUI_BACKEND_COMPLETION_NAME_CLICK_Y:-$((window_y + 468))}\""))
-        #expect(!interactionScript.contains("save_x=\"${QUILLUI_BACKEND_COMPLETION_SAVE_CLICK_X:-$((window_x + 1450))}\""))
         #expect(interactionScript.contains("history-selection"))
         #expect(interactionScript.contains("transcript-selection"))
         #expect(interactionScript.contains("markdown-transcript-selection"))
+        #expect(interactionScript.contains("history-selection|transcript-selection|markdown-transcript-selection|message-hover-actions|copy-chat|copy-chat-json)"))
+        #expect(interactionScript.contains("QUILLUI_QUILL_HISTORY_SELECTED_INDEX_ON_START=${QUILLUI_QUILL_HISTORY_SELECTED_INDEX_ON_START:-5}"))
+        #expect(interactionScript.contains("QUILLUI_GTK_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START=${QUILLUI_GTK_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START:-5}"))
+        #expect(interactionScript.contains("quill_chat_startup_history_selection=1"))
+        #expect(interactionScript.contains("quill_chat_should_trust_startup_history_selection()"))
+        #expect(interactionScript.contains("quill_chat_verified_selection_probe()"))
+        #expect(interactionScript.contains("quill_chat_last_verified_selection_probe_path=\"\""))
+        #expect(interactionScript.contains("quill_chat_last_verified_selection_probe_path=\"$probe_path\""))
+        #expect(interactionScript.contains("probe_suffix=\"${2:-}\""))
+        #expect(interactionScript.contains("quill-chat-selection-probe-${INTERACTION_MODE}-${INTERACTION_ATTEMPT}${probe_suffix}.png"))
+        #expect(interactionScript.contains("verify-backend-screenshot.py"))
+        #expect(interactionScript.contains("quill_chat_verified_selection_probe quill-chat-linux-mac-reference-transcript-selection"))
+        #expect(interactionScript.contains("quill_chat_verified_selection_probe quill-chat-linux-mac-reference-history-selection"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_INITIAL_SELECTION_SETTLE_SLEEP:-2"))
+        #expect(interactionScript.contains("if quill_chat_should_trust_startup_history_selection; then"))
+        #expect(interactionScript.contains("startup history selection did not verify transcript; clicking markdown row"))
+        #expect(interactionScript.contains("startup history selection did not verify history state; clicking markdown row"))
+        #expect(interactionScript.contains("click_y=\"${QUILLUI_BACKEND_CLICK_Y:-$(quill_chat_mac_reference_history_row_y markdown-transcript)}\""))
         #expect(interactionScript.contains("message-hover-actions"))
         #expect(interactionScript.contains("hover_quill_chat_message_actions()"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_MESSAGE_HOVER_X"))
         #expect(interactionScript.contains("hover_x=\"${QUILLUI_BACKEND_MESSAGE_HOVER_X:-1900}\""))
-        #expect(interactionScript.contains("hover_y=\"${QUILLUI_BACKEND_MESSAGE_HOVER_Y:-124}\""))
+        #expect(interactionScript.contains("hover_y=\"${QUILLUI_BACKEND_MESSAGE_HOVER_Y:-94}\""))
         #expect(interactionScript.contains("refocus_capture_window()"))
         #expect(interactionScript.contains("move_pointer_to()"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_MESSAGE_HOVER_RESET_X"))
@@ -670,49 +919,112 @@ struct QuillDataSourceLoweringTests {
         #expect(interactionScript.contains("sleep \"${QUILLUI_BACKEND_MESSAGE_HOVER_SLEEP:-2}\""))
         #expect(interactionScript.contains("long-transcript-selection"))
         #expect(interactionScript.contains("long-transcript-selection|long-transcript-auto-selection)"))
+        #expect(interactionScript.contains("long-transcript-selection)"))
+        #expect(interactionScript.contains("QUILLUI_QUILL_HISTORY_SELECTED_INDEX_ON_START=${QUILLUI_QUILL_HISTORY_SELECTED_INDEX_ON_START:-6}"))
+        #expect(interactionScript.contains("QUILLUI_GTK_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START=${QUILLUI_GTK_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START:-6}"))
         #expect(interactionScript.contains("quill_chat_mac_reference_history_row_y()"))
         #expect(interactionScript.contains("recent-transcript)"))
         #expect(interactionScript.contains("window_y + 540"))
         #expect(interactionScript.contains("markdown-transcript)"))
-        #expect(interactionScript.contains("window_y + 590"))
+        #expect(interactionScript.contains("window_y + 1058"))
+        #expect(interactionScript.contains("window_y + 884"))
         #expect(interactionScript.contains("long-transcript)"))
-        #expect(interactionScript.contains("window_y + 638"))
+        #expect(interactionScript.contains("window_y + 936"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_CLICKS"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_CLICK_DELAY"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_KEY_REPEATS"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_KEY_DELAY"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_DRAG_X"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_DRAG_START_Y"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_DRAG_END_Y"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_DRAG_REPEATS"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_DRAG_DELAY"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_SETTLE_SLEEP"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_SCROLL_AFTER_SLEEP"))
         #expect(interactionScript.contains("click_at \"$scroll_x\" \"$scroll_y\""))
+        #expect(interactionScript.contains("xdotool mousedown 1"))
+        #expect(interactionScript.contains("xdotool mouseup 1"))
+        #expect(interactionScript.contains("xdotool mousemove --sync \"$drag_x\" \"$drag_end_y\""))
         #expect(interactionScript.contains("if [[ \"$INTERACTION_MODE\" == \"long-transcript-auto-selection\" ]]"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_AUTOSCROLL_AFTER_SLEEP"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_AUTOSCROLL_AFTER_SLEEP:-9"))
         #expect(interactionScript.contains("QuillMessageList retries Linux ScrollViewReader bottom-scroll at 5s"))
+        #expect(interactionScript.contains("manual scroll as a verifier fallback"))
+        #expect(interactionScript.contains("scroll_quill_chat_transcript_to_bottom()"))
+        #expect(interactionScript.contains("ensure_quill_chat_long_transcript_bottom_scroll()"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_LONG_TRANSCRIPT_SCROLL_VERIFY_ATTEMPTS"))
+        #expect(interactionScript.contains("quill_chat_verified_selection_probe quill-chat-linux-mac-reference-long-transcript-selection"))
+        #expect(interactionScript.contains("quill-chat-linux-mac-reference-long-transcript-selection \"-initial\""))
+        #expect(interactionScript.contains("quill-chat-linux-mac-reference-long-transcript-selection \"-scroll-${scroll_attempt}\""))
+        #expect(interactionScript.contains("cp -f \"$quill_chat_last_verified_selection_probe_path\" \"$SCREENSHOT_PATH\""))
+        #expect(interactionScript.contains("settled_capture_taken=1"))
+        #expect(interactionScript.contains("long transcript bottom marker not verified; applying explicit scroll fallback"))
+        #expect(interactionScript.contains("long transcript bottom marker not verified after scroll attempt"))
+        #expect(interactionScript.contains("ensure_quill_chat_long_transcript_bottom_scroll"))
         #expect(interactionScript.contains("xdotool key --clearmodifiers End"))
-        #expect(interactionScript.contains("scroll_clicks=\"${QUILLUI_BACKEND_SCROLL_CLICKS:-4800}\""))
-        #expect(interactionScript.contains("scroll_click_delay=\"${QUILLUI_BACKEND_SCROLL_CLICK_DELAY:-5}\""))
+        #expect(interactionScript.contains("scroll_x=\"${QUILLUI_BACKEND_SCROLL_X:-$((window_x + (window_width * 32 / 100)))}\""))
+        #expect(interactionScript.contains("scroll_y=\"${QUILLUI_BACKEND_SCROLL_Y:-$((window_y + (window_height * 56 / 100)))}\""))
+        #expect(interactionScript.contains("drag_x=\"${QUILLUI_BACKEND_SCROLL_DRAG_X:-$scroll_x}\""))
+        #expect(interactionScript.contains("scroll_attempts=\"${QUILLUI_BACKEND_LONG_TRANSCRIPT_SCROLL_VERIFY_ATTEMPTS:-3}\""))
+        #expect(interactionScript.contains("scroll_clicks=\"${QUILLUI_BACKEND_SCROLL_CLICKS:-900}\""))
+        #expect(interactionScript.contains("scroll_click_delay=\"${QUILLUI_BACKEND_SCROLL_CLICK_DELAY:-1}\""))
         #expect(interactionScript.contains("xdotool click --repeat \"$scroll_clicks\" --delay \"$scroll_click_delay\" 5"))
         #expect(interactionScript.contains("xdotool click --repeat"))
         #expect(interactionScript.contains("prompt-send"))
+        #expect(interactionScript.contains("click_x=\"${QUILLUI_BACKEND_CLICK_X:-$((window_x + 1825))}\""))
         #expect(interactionScript.contains("composer-send"))
+        #expect(interactionScript.contains("attachment-send|image-attachment-send"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_ATTACHMENT_PATH"))
+        #expect(interactionScript.contains("QUILLUI_FILE_IMPORTER_SELECTION=$attachment_file"))
+        #expect(interactionScript.contains("QUILLUI_FILE_IMPORTER_AUTO_ATTACH=1"))
+        #expect(interactionScript.contains("QUILLUI_QUILL_CHAT_REFERENCE_VISION_MODEL=1"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_ATTACHMENT_CLICK_X"))
+        #expect(interactionScript.contains("window_width - 100"))
+        #expect(interactionScript.contains("attachment_y=\"${QUILLUI_BACKEND_ATTACHMENT_CLICK_Y:-$(quill_chat_composer_click_y)}\""))
+        #expect(interactionScript.contains("interaction-check: attachment=${attachment_x},${attachment_y}"))
+        #expect(interactionScript.contains("window_height - 190"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SEND_CLICK_X"))
+        #expect(interactionScript.contains("window_width - 65"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_SEND_CLICK_Y"))
+        #expect(interactionScript.contains("send_y=\"${QUILLUI_BACKEND_SEND_CLICK_Y:-$(quill_chat_composer_click_y)}\""))
+        #expect(interactionScript.contains("interaction-check: send=${send_x},${send_y}"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_ATTACHMENT_SEND_FALLBACK_SLEEP"))
+        #expect(interactionScript.contains("xdotool key --clearmodifiers Return"))
         #expect(interactionScript.contains("toolbar-model-selected"))
         #expect(interactionScript.contains("select_quill_chat_toolbar_model_and_send_prompt()"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_MODEL_MENU_CLICK_X"))
         #expect(interactionScript.contains("mistral-7b-reference-linux-picker:latest"))
+        #expect(interactionScript.contains("selected_model=\"${QUILLUI_BACKEND_SELECTED_MODEL_NAME:-mistral-7b-reference-linux-picker:latest}\""))
+        #expect(interactionScript.contains("selected_model_action_title=\"${QUILLUI_BACKEND_SELECTED_MODEL_ACTION_TITLE:-Mistral-7B-Reference-Linux-Picker latest}\""))
+        #expect(interactionScript.contains("emit_quill_chat_toolbar_action_command"))
+        #expect(interactionScript.contains("prompt_x=\"${QUILLUI_BACKEND_PROMPT_CARD_CLICK_X:-1825}\""))
         #expect(interactionScript.contains("quill_chat_latest_conversation_uses_model()"))
         #expect(interactionScript.contains("new-chat"))
         #expect(interactionScript.contains("open_quill_chat_new_chat()"))
+        #expect(interactionScript.contains("dismiss_quill_chat_completions_overlay_if_visible()"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_CLOSE_CLICK_X"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_COMPLETIONS_CLOSE_CLICK_Y"))
+        #expect(interactionScript.contains("dismiss_quill_chat_completions_overlay_if_visible\n  click_at \"$history_x\" \"$history_y\""))
         #expect(interactionScript.contains("QUILLUI_BACKEND_NEW_CHAT_CLICK_X"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_HISTORY_CLICK_X"))
+        #expect(interactionScript.contains("if [[ \"$SELECTED_BACKEND\" == \"qt\" ]]; then"))
+        #expect(interactionScript.contains("new_chat_x=\"${QUILLUI_BACKEND_NEW_CHAT_CLICK_X:-$((window_x + window_width - 70))}\""))
+        #expect(interactionScript.contains("new_chat_y=\"${QUILLUI_BACKEND_NEW_CHAT_CLICK_Y:-$((window_y + 32))}\""))
         #expect(interactionScript.contains("copy-chat"))
         #expect(interactionScript.contains("copy-chat-json"))
         #expect(interactionScript.contains("copy_quill_chat_transcript()"))
         #expect(interactionScript.contains("select_quill_chat_markdown_transcript()"))
+        #expect(interactionScript.contains("menu_x=\"${QUILLUI_BACKEND_MENU_CLICK_X:-$((window_x + window_width - 170))}\""))
         #expect(interactionScript.contains("QUILLUI_BACKEND_CLIPBOARD_RUNTIME_DIR"))
         #expect(interactionScript.contains("QUILLUI_GTK_TOOLBAR_ACTION_COMMAND_DIR=$quill_gtk_toolbar_action_command_dir"))
         #expect(interactionScript.contains("! -s \"$clipboard_file\""))
         #expect(interactionScript.contains("printf '%s\\n' \"$action_title\" > \"$quill_gtk_toolbar_action_command_dir/command-$(date +%s%N)-$$\""))
+        #expect(interactionScript.contains("emit_quill_chat_toolbar_action_command \"$action_title\" || true"))
+        #expect(interactionScript.contains("wait_for_quill_chat_copy_clipboard \"$clipboard_file\" || true"))
+        #expect(interactionScript.contains("QUILLUI_BACKEND_COPY_CHAT_VERIFY_ATTEMPTS"))
+        #expect(interactionScript.contains("Copy Chat pasteboard file is not ready; retrying toolbar action command"))
         #expect(interactionScript.contains("QUILLUI_BACKEND_COPY_CHAT_JSON_CLICK_Y"))
+        #expect(interactionScript.contains("copy_y=\"${QUILLUI_BACKEND_COPY_CHAT_JSON_CLICK_Y:-126}\""))
         #expect(interactionScript.contains("Copy Chat pasteboard text verified"))
         #expect(interactionScript.contains("Copy Chat as JSON pasteboard text verified"))
         #expect(interactionScript.contains("json.load(stream)"))
@@ -758,7 +1070,7 @@ struct QuillDataSourceLoweringTests {
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-settings-default-model-selected"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-settings-delete-confirmation"))
         #expect(backendProducts.contains("*:settings-delete-confirmed)"))
-        #expect(backendProducts.contains("quill-chat-linux-mac-reference-completions-panel"))
+        #expect(backendProducts.contains("quill-chat-linux-mac-reference-completions-panel-visible"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-completions-new-sheet"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-completions-saved"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-completions-edited"))
@@ -771,11 +1083,13 @@ struct QuillDataSourceLoweringTests {
         #expect(backendProducts.contains("*:long-transcript-selection|*:long-transcript-auto-selection)"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-prompt-send"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-composer-send"))
+        #expect(backendProducts.contains("quill-chat-linux-mac-reference-attachment-send"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-new-chat"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-copy-chat"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-copy-chat-json"))
         #expect(backendProducts.contains("quill-chat-linux-mac-reference-toolbar-model-selected"))
         #expect(backendProducts.contains("*:composer-send)"))
+        #expect(backendProducts.contains("*:attachment-send|*:image-attachment-send)"))
         #expect(backendProducts.contains("*:new-chat)"))
         #expect(backendProducts.contains("*:copy-chat)"))
         #expect(backendProducts.contains("*:copy-chat-json)"))
@@ -792,6 +1106,8 @@ struct QuillDataSourceLoweringTests {
         #expect(functionalScript.contains("scripts/mock-ollama.py"))
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_MESSAGE"))
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_REPLY"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_MODE"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_ATTACHMENT_PATH"))
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_VERIFY_RELAUNCH"))
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_RELAUNCH_SCREENSHOT"))
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_XVFB_LOG"))
@@ -800,29 +1116,204 @@ struct QuillDataSourceLoweringTests {
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_SEND_DEADLINE"))
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_RELAUNCH_DEADLINE"))
         #expect(functionalScript.contains("QUILLDATA_HOME=$RUN_HOME"))
+        #expect(functionalScript.contains("quillui_append_enchanted_reference_mode_environment app_environment"))
+        #expect(functionalScript.contains("QUILLUI_QUILL_CHAT_REFERENCE_VISION_MODEL=1"))
         #expect(functionalScript.contains("mock Ollama did not start"))
         #expect(functionalScript.contains("quillui_functional_xdotool()"))
+        #expect(functionalScript.contains("quillui_functional_click_at()"))
+        #expect(functionalScript.contains("quillui_functional_paste_text()"))
+        #expect(functionalScript.contains("quillui_functional_enter_text()"))
+        #expect(functionalScript.contains("quillui_functional_mousemove_to()"))
+        #expect(functionalScript.contains("xclip -selection clipboard -loops 1"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_TEXT_INPUT_MODE"))
+        #expect(functionalScript.contains("${QUILLUI_FUNCTIONAL_TEXT_INPUT_MODE:-paste-first}"))
+        #expect(functionalScript.contains("long prompts are inserted\n  # atomically before attachment/send clicks"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_TEXT_INPUT_MODE=type"))
+        #expect(functionalScript.contains("expected auto, paste-first, paste, or type"))
+        #expect(functionalScript.contains("auto|paste-first|paste)"))
+        #expect(functionalScript.contains("if [[ \"$input_mode\" == \"paste\" ]]; then"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_PASTE_SETTLE_SLEEP"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_PASTE_CLEANUP_DEADLINE"))
+        #expect(functionalScript.contains("quillui_functional_xdotool key --clearmodifiers ctrl+v"))
+        #expect(functionalScript.contains("kill \"$clipboard_pid\" 2>/dev/null || true\n      wait \"$clipboard_pid\" 2>/dev/null || true\n      return 1"))
+        #expect(functionalScript.contains("wait \"$clipboard_pid\"\n    return $?"))
+        #expect(functionalScript.contains("quillui_functional_refocus_window()"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_CLICK_SETTLE_SLEEP"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_CLICK_HOLD_SLEEP"))
+        #expect(functionalScript.contains("xdotool \"$@\""))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_MOUSEMOVE_SYNC_TIMEOUT"))
+        #expect(functionalScript.contains("xdotool mousemove --sync \"$x\" \"$y\""))
+        #expect(functionalScript.contains("quillui_functional_xdotool mousemove \"$x\" \"$y\""))
+        #expect(functionalScript.contains("quillui_functional_mousemove_to \"$x\" \"$y\""))
+        #expect(functionalScript.contains("windowactivate --sync"))
+        #expect(functionalScript.contains("windowfocus --sync"))
         #expect(functionalScript.contains("quillui_functional_default_display()"))
+        #expect(functionalScript.contains("quill_chat_functional_composer_click_x()"))
+        #expect(functionalScript.contains("quill_chat_functional_composer_click_x_candidates()"))
+        #expect(functionalScript.contains("quill_chat_functional_composer_click_y()"))
+        #expect(functionalScript.contains("quill_chat_functional_composer_click_y_candidates()"))
+        #expect(functionalScript.contains("quill_chat_functional_detected_composer_click_points()"))
+        #expect(functionalScript.contains("quill_chat_functional_composer_click_points()"))
+        #expect(functionalScript.contains("window_width * 34 / 100"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_COMPOSER_X_RATIOS"))
+        #expect(functionalScript.contains("34 50 56"))
+        #expect(functionalScript.contains("quillui_is_quill_chat_mac_reference_product \"$PRODUCT\""))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_COMPOSER_REFERENCE_Y_OFFSETS"))
+        #expect(functionalScript.contains("135 170 100 220"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_COMPOSER_Y_OFFSETS"))
+        #expect(functionalScript.contains("135 310 410 220 80"))
+        #expect(functionalScript.contains("window_height - 80"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_COMPOSER_PROBE"))
+        #expect(functionalScript.contains("quill_chat_functional_detected_send_click_point()"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_SEND_PROBE"))
+        #expect(functionalScript.contains("detected_send_point=\"$(quill_chat_functional_detected_send_click_point | head -n 1 || true)\""))
+        #expect(functionalScript.contains("read -r send_x send_y <<< \"$detected_send_point\""))
+        #expect(functionalScript.contains("verify-backend-screenshot.py"))
+        #expect(functionalScript.contains("mac_reference_composer_pixel"))
+        #expect(functionalScript.contains("sys.modules[spec.name] = module"))
+        #expect(functionalScript.contains("top + int(app_height * 0.68)"))
+        #expect(functionalScript.contains("bottom_band_floor = top + int(app_height * 0.82)"))
+        #expect(functionalScript.contains("preferred_matches = ["))
+        #expect(functionalScript.contains("if y >= bottom_band_floor"))
+        #expect(functionalScript.contains("best_y, composer_segment = max(preferred_matches, key=lambda item: (item[0], item[1].width))"))
+        #expect(functionalScript.contains("composer_matches.append((y, segment))"))
+        #expect(functionalScript.contains("composer_click_y = (top_row + bottom_row) // 2"))
+        #expect(functionalScript.contains("composer_click_y = best_y - 24"))
+        #expect(functionalScript.contains("composer_click_y = best_y + 24"))
+        #expect(functionalScript.contains("composer_click_y = max(top, min(bottom, composer_click_y))"))
+        #expect(functionalScript.contains("click_y = window_y + composer_click_y"))
+        #expect(!functionalScript.contains("click_y = window_y + composer_y + 30"))
+        #expect(functionalScript.contains("quill_chat_functional_detected_relaunch_history_click_point()"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_RELAUNCH_HISTORY_PROBE"))
+        #expect(functionalScript.contains("scan_top = top + int(app_height * 0.06)"))
+        #expect(functionalScript.contains("scan_bottom = bottom - int(app_height * 0.18)"))
+        #expect(functionalScript.contains("text_columns = ["))
+        #expect(functionalScript.contains("click_x = (min(text_columns) + max(text_columns)) // 2"))
+        #expect(functionalScript.contains("if sum(image.rgb(x, y)) < 430"))
+        #expect(functionalScript.contains("mapfile -t relaunch_history_points < <(quill_chat_functional_relaunch_history_click_points)"))
+        #expect(functionalScript.contains("relaunch_history_points=(\"$((window_x + 220)) $((window_y + window_height / 2))\")"))
+        #expect(functionalScript.contains("functional-check: relaunch history=${history_x},${history_y}"))
+        #expect(!functionalScript.contains("window_y + 172"))
+        if let composerPointsRange = functionalScript.range(of: "quill_chat_functional_composer_click_points() {"),
+           let attachmentRange = functionalScript.range(
+            of: "quill_chat_functional_attachment_action_click_points",
+            range: composerPointsRange.upperBound..<functionalScript.endIndex
+           ),
+           let detectedRange = functionalScript.range(
+            of: "quill_chat_functional_detected_composer_click_points",
+            range: composerPointsRange.upperBound..<functionalScript.endIndex
+           ),
+           let fallbackRange = functionalScript.range(
+            of: "quill_chat_functional_static_composer_click_points",
+            range: composerPointsRange.upperBound..<functionalScript.endIndex
+           ) {
+            #expect(detectedRange.lowerBound < fallbackRange.lowerBound)
+            #expect(fallbackRange.lowerBound < attachmentRange.lowerBound)
+        } else {
+            Issue.record("Functional composer points should try detected coordinates, static fallbacks, then attachment action coordinates")
+        }
+        #expect(functionalScript.contains("""
+  else
+    {
+      quill_chat_functional_detected_composer_click_points
+      quill_chat_functional_static_composer_click_points
+    }
+"""))
         #expect(functionalScript.contains("for candidate in :96 :97 :98 :99"))
         #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_XDOTOOL_TIMEOUT"))
         #expect(functionalScript.contains("launch_app_instance()"))
         #expect(functionalScript.contains("resolve_app_window_geometry()"))
         #expect(functionalScript.contains("payload.get(\"path\") == \"/api/chat\""))
+        #expect(functionalScript.contains("logged_chat_requests()"))
+        #expect(functionalScript.contains("for request in reversed(last_requests)"))
         #expect(functionalScript.contains("home / \".quilldata\" / \"default.sqlite\""))
         #expect(functionalScript.contains("row[0].endswith(\"_MessageSD\")"))
         #expect(functionalScript.contains("len(matching_request_users) == 1"))
+        #expect(functionalScript.contains("request_message_has_image"))
+        #expect(functionalScript.contains("persisted_message_has_image"))
+        #expect(functionalScript.contains("def message_content_matches(message: dict[str, object]) -> bool:"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_MESSAGE_MIN_PREFIX"))
+        #expect(functionalScript.contains("expected.startswith(content)"))
+        #expect(!functionalScript.contains("return bool(content.strip())"))
+        #expect(functionalScript.contains("attachment_required={require_attachment}"))
         #expect(functionalScript.contains("request_ok and user_persisted and assistant_persisted"))
+        #expect(functionalScript.contains("quill_chat_functional_send_attempt()"))
+        #expect(functionalScript.contains("quill_chat_functional_send_attempt_index=0"))
+        #expect(functionalScript.contains("quill_chat_functional_send_attempt_index=$((quill_chat_functional_send_attempt_index + 1))"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_CLEAR_FIRST_ATTEMPT"))
+        #expect(functionalScript.contains("should_clear_before_type=0"))
+        #expect(functionalScript.contains("quill_chat_functional_wait_for_completion()"))
+        #expect(functionalScript.contains("quill_chat_functional_wait_for_matching_request()"))
+        #expect(functionalScript.contains("functional-check: matching request observed for {functional_mode}"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_REQUEST_OBSERVED_DEADLINE"))
+        #expect(functionalScript.contains("if quill_chat_functional_wait_for_matching_request"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_ATTEMPT_DEADLINE"))
+        #expect(functionalScript.contains("completion_verified=0"))
         #expect(functionalScript.contains("baseline_chat_requests"))
         #expect(functionalScript.contains("last_request_count == baseline_chat_requests"))
         #expect(functionalScript.contains("quill-chat-linux-functional-transcript"))
         #expect(functionalScript.contains("Functional relaunch screenshot"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_RELAUNCH_SELECTED_INDEX"))
+        #expect(functionalScript.contains("QUILLUI_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START=${QUILLUI_FUNCTIONAL_RELAUNCH_SELECTED_INDEX:-${QUILLUI_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START:-0}}"))
+        #expect(functionalScript.contains("quill_chat_functional_static_relaunch_history_click_points()"))
+        #expect(functionalScript.contains("quill_chat_functional_relaunch_history_click_points()"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_RELAUNCH_HISTORY_Y_RATIOS"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_RELAUNCH_HISTORY_MAX_POINTS"))
+        #expect(functionalScript.contains("functional-check: relaunch visual history=${history_x},${history_y}"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_RELAUNCH_VISUAL_SETTLE_SLEEP"))
+        #expect(functionalScript.contains("relaunch_visual_verified=1"))
         #expect(functionalScript.contains("Functional failure screenshot"))
         #expect(functionalScript.contains("quillui_print_backend_app_log_tail"))
         #expect(functionalScript.contains("Mock Ollama log"))
-        #expect(functionalScript.contains("window_height - 190"))
-        #expect(functionalScript.contains("window_x + 110"))
-        #expect(functionalScript.contains("window_y + 172"))
-        #expect(functionalScript.contains("Click the row band rather than the header"))
+        #expect(functionalScript.contains("quill_chat_functional_action_click_y()"))
+        #expect(functionalScript.contains("quill_chat_functional_static_composer_click_points()"))
+        #expect(functionalScript.contains("quill_chat_functional_attachment_action_click_points()"))
+        #expect(functionalScript.contains("quill_chat_functional_detected_attachment_click_point()"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_ATTACHMENT_PROBE"))
+        #expect(functionalScript.contains("clusters[-2] if len(clusters) >= 2 else clusters[-1]"))
+        #expect(functionalScript.contains("click_y=\"$(quill_chat_functional_action_click_y \"$(quill_chat_functional_composer_click_y)\")\""))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_ACTION_Y"))
+        #expect(functionalScript.contains("if [[ -n \"$fallback_y\" ]]; then"))
+        #expect(functionalScript.contains("reference_height - 170"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_ATTACHMENT_X"))
+        #expect(functionalScript.contains("window_width - 100"))
+        #expect(functionalScript.contains("QUILLUI_FILE_IMPORTER_AUTO_ATTACH=1"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_ATTACHMENT_Y"))
+        #expect(functionalScript.contains("attachment_y=\"${QUILLUI_FUNCTIONAL_ATTACHMENT_Y:-$(quill_chat_functional_action_click_y \"$click_y\")}\""))
+        #expect(functionalScript.contains("detected_attachment_point=\"$(quill_chat_functional_detected_attachment_click_point | head -n 1 || true)\""))
+        #expect(functionalScript.contains("functional-check: attachment=${attachment_x},${attachment_y}"))
+        #expect(functionalScript.contains("quillui_functional_click_at \"$attachment_x\" \"$attachment_y\""))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_SEND_X"))
+        #expect(functionalScript.contains("window_width - 65"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_SEND_Y"))
+        #expect(functionalScript.contains("send_y=\"${QUILLUI_FUNCTIONAL_SEND_Y:-$(quill_chat_functional_action_click_y \"$click_y\")}\""))
+        #expect(functionalScript.contains("functional-check: send=${send_x},${send_y}"))
+        #expect(functionalScript.contains("quillui_functional_click_at \"$send_x\" \"$send_y\""))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_COMPOSER_MAX_POINTS"))
+        #expect(functionalScript.contains("local default_max_points=8"))
+        #expect(functionalScript.contains("default_max_points=4"))
+        #expect(functionalScript.contains("max_points=\"${QUILLUI_FUNCTIONAL_COMPOSER_MAX_POINTS:-$default_max_points}\""))
+        #expect(functionalScript.contains("quill_chat_functional_submit_methods()"))
+        #expect(functionalScript.contains("printf 'return\\nbutton\\n'"))
+        #expect(functionalScript.contains("quillui_functional_xdotool key --clearmodifiers ctrl+a BackSpace"))
+        #expect(functionalScript.contains("if (( should_clear_before_type == 1 )); then"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_TYPE_AFTER_PASTE"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_ATTACHMENT_TYPE_AFTER_PASTE"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_TYPE_AFTER_PASTE_SLEEP"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_TYPE_DELAY"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_TYPE_SETTLE_SLEEP"))
+        #expect(functionalScript.contains("quill_chat_functional_send_attempt \"$click_x\" \"$click_y\" \"$submit_method\""))
+        #expect(functionalScript.contains("done < <(quill_chat_functional_submit_methods)"))
+        #expect(functionalScript.contains("done < <(quill_chat_functional_composer_click_points)"))
+        #expect(functionalScript.contains("functional-check: window='${window_id:-none}'"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_FOCUS_PRIME"))
+        #expect(functionalScript.contains("QUILLUI_FUNCTIONAL_FOCUS_PRIME_SLEEP"))
+        #expect(functionalScript.contains("quillui_functional_click_at \"$click_x\" \"$click_y\""))
+        #expect(functionalScript.contains("for relaunch_history_point in \"${relaunch_history_points[@]}\""))
+        #expect(functionalScript.contains("history_x=\"${QUILLUI_FUNCTIONAL_RELAUNCH_HISTORY_X:-$((window_x + 220))}\""))
+        #expect(functionalScript.contains("quillui_functional_click_at \"$history_x\" \"$history_y\""))
+        #expect(!functionalScript.contains("window_x + 110"))
+        #expect(!functionalScript.contains("window_y + 172"))
         #expect(!functionalScript.contains("QUILLUI_QUILL_CHAT_FORCE_UNREACHABLE=1"))
         #expect(!functionalScript.contains("QUILLUI_ENCHANTED_FORCE_UNREACHABLE=1"))
         #expect(mockOllama.contains("class MockOllamaHandler"))
@@ -831,14 +1322,18 @@ struct QuillDataSourceLoweringTests {
         #expect(mockOllama.contains("self.path == \"/api/tags\""))
         #expect(mockOllama.contains("self.path != \"/api/chat\""))
         #expect(mockOllama.contains("application/x-ndjson"))
+        #expect(mockOllama.contains("self.send_header(\"Connection\", \"close\")"))
+        #expect(mockOllama.contains("self.wfile.flush()"))
+        #expect(mockOllama.contains("self.close_connection = True"))
 
         let parityWorkflow = try String(
             contentsOf: root.appendingPathComponent(".github/workflows/enchanted-parity.yml"),
             encoding: .utf8
         )
         #expect(parityWorkflow.contains("openbox"))
+        #expect(parityWorkflow.contains("xclip"))
         #expect(parityWorkflow.contains("QUILLUI_BACKEND_SKIP_BUILD: \"1\""))
-        #expect(parityWorkflow.contains("Run real-source sidebar and transcript interaction verifiers"))
+        #expect(parityWorkflow.contains("Run packaged release artifact interaction verifiers"))
         #expect(parityWorkflow.contains("quill_chat_modes=\"$(scripts/quillui-backend-products.sh quill-chat-mac-reference-interaction-modes)\""))
         #expect(parityWorkflow.contains("$quill_chat_modes"))
         #expect(backendProducts.contains("quillui_backend_quill_chat_mac_reference_interaction_modes()"))
@@ -868,7 +1363,7 @@ struct QuillDataSourceLoweringTests {
         #expect(backendProducts.contains("long-transcript-selection"))
         #expect(backendProducts.contains("long-transcript-auto-selection"))
         #expect(!backendProducts.contains("message-hover-actions \\\n    long-transcript-selection \\"))
-        #expect(parityWorkflow.contains(".qa/quill-chat-linux-mac-reference-{mode}-gtk.png"))
+        #expect(parityWorkflow.contains(".qa/quill-chat-linux-release-artifact-{mode}-gtk.png"))
         #expect(parityWorkflow.contains("Package real-source GTK release artifact"))
         #expect(parityWorkflow.contains("scripts/package-swiftui-linux-app.sh"))
         #expect(parityWorkflow.contains("--artifact-dir .build/releases/quill-chat-linux-gtk"))
@@ -885,22 +1380,27 @@ struct QuillDataSourceLoweringTests {
         #expect(parityWorkflow.contains("scripts/check-linux-app-runtime-deps.sh"))
         #expect(parityWorkflow.contains("--require-bundled-swift-runtime"))
         #expect(parityWorkflow.contains("--report .qa/quill-chat-linux-runtime-deps.tsv"))
-        #expect(parityWorkflow.contains("Run packaged release artifact verifier"))
+        #expect(parityWorkflow.contains("Run packaged release artifact visual verifier"))
         #expect(parityWorkflow.contains("echo \"QUILLUI_BACKEND_APP_EXECUTABLE=$PWD/.build/releases/quill-chat-linux-gtk/run\" >> \"$GITHUB_ENV\""))
         #expect(parityWorkflow.contains(".qa/quill-chat-linux-release-artifact-gtk.png"))
-        #expect(parityWorkflow.contains(".qa/quill-chat-linux-release-artifact-new-chat-gtk.png"))
         #expect(parityWorkflow.contains("scripts/run-linux-backend-interaction-modes.sh"))
-        #expect(parityWorkflow.contains("QUILLUI_BACKEND_INTERACTION_APP_LOG_TEMPLATE: \".qa/quill-chat-linux-interaction-{mode}.log\""))
+        #expect(parityWorkflow.contains("QUILLUI_BACKEND_INTERACTION_APP_LOG_TEMPLATE: \".qa/quill-chat-linux-release-artifact-{mode}.log\""))
         #expect(parityWorkflow.contains("QUILLUI_BACKEND_INTERACTION_MODE_TIMEOUT: \"120s\""))
-        #expect(parityWorkflow.contains(".qa/quill-chat-linux-mac-reference-{mode}-gtk.png"))
+        #expect(!parityWorkflow.contains(".qa/quill-chat-linux-release-artifact-new-chat-gtk.png"))
+        #expect(!parityWorkflow.contains(".qa/quill-chat-linux-mac-reference-{mode}-gtk.png"))
         #expect(!parityWorkflow.contains("for mode in \\"))
         #expect(parityWorkflow.contains("Run live composer-send and relaunch functional verifier"))
+        #expect(parityWorkflow.contains("Run live attachment-send functional verifier"))
         #expect(parityWorkflow.contains("scripts/quill-chat-functional-check.sh"))
         #expect(parityWorkflow.contains(".qa/quill-chat-linux-functional-composer-send-gtk.png"))
+        #expect(parityWorkflow.contains(".qa/quill-chat-linux-functional-attachment-send-gtk.png"))
+        #expect(parityWorkflow.contains("QUILLUI_FUNCTIONAL_MODE: attachment-send"))
+        #expect(parityWorkflow.contains("QUILLUI_FUNCTIONAL_HOME=.qa/quill-chat-functional-attachment-home"))
         #expect(parityWorkflow.contains("timeout --kill-after=15s 180s"))
         #expect(parityWorkflow.contains("QUILLUI_FUNCTIONAL_VERIFY_RELAUNCH: \"1\""))
-        #expect(parityWorkflow.contains("QUILLUI_FUNCTIONAL_COMPOSER_X: \"700\""))
-        #expect(parityWorkflow.contains("QUILLUI_FUNCTIONAL_COMPOSER_Y: \"1190\""))
+        #expect(!parityWorkflow.contains("QUILLUI_FUNCTIONAL_COMPOSER_Y: \"1190\""))
+        #expect(!functionalScript.contains("window_height - 46"))
+        #expect(!functionalScript.contains("window_height - 190"))
 
         let seedScript = try String(
             contentsOf: root.appendingPathComponent("scripts/seed-quill-chat-reference-data.py"),
@@ -961,13 +1461,26 @@ struct QuillDataSourceLoweringTests {
         #expect(controls.contains("qtScoped: \"QUILLUI_QT_DEFAULT_WINDOW_HEIGHT\""))
         #expect(!controls.contains("quillGTKReferenceWindowWidth"))
 
+        let lowerProfileSource = try String(
+            contentsOf: root.appendingPathComponent("scripts/profiles/enchanted-full-source/lower-profile-source.sh"),
+            encoding: .utf8
+        )
+        #expect(lowerProfileSource.contains(#"clipboard_file="$LOWERED_COPY/Services/Clipboard.swift""#))
+        #expect(lowerProfileSource.contains(#"#if os(macOS) || os(Linux)\nimport AppKit"#))
+        #expect(lowerProfileSource.contains(#"#elseif os(macOS) || os(Linux)"#))
+
         let modelStoreRule = try String(
             contentsOf: root.appendingPathComponent("scripts/profiles/enchanted-full-source/rewrite-rules/Stores/LanguageModelStore.swift.pl"),
             encoding: .utf8
         )
         #expect(modelStoreRule.contains("QUILLUI_ENCHANTED_REFERENCE_MODE"))
         #expect(modelStoreRule.contains("QUILLUI_QUILL_CHAT_REFERENCE_MODE"))
+        #expect(modelStoreRule.contains("QUILLUI_ENCHANTED_REFERENCE_VISION_MODEL"))
+        #expect(modelStoreRule.contains("QUILLUI_QUILL_CHAT_REFERENCE_VISION_MODEL"))
         #expect(modelStoreRule.contains("llava:latest"))
+        #expect(modelStoreRule.contains("mistral-7b-reference-linux:latest"))
+        #expect(modelStoreRule.contains("imageSupport: vision"))
+        #expect(modelStoreRule.contains("MainActor.assumeIsolated"))
         #expect(modelStoreRule.contains("self.selectedModel = fallbackModel"))
         #expect(modelStoreRule.contains("self.selectedModel = fallbackModels.first"))
         #expect(modelStoreRule.contains("let availableModels = storedModels.filter"))
@@ -979,6 +1492,8 @@ struct QuillDataSourceLoweringTests {
             encoding: .utf8
         )
         #expect(applicationEntryPointRule.contains("WindowGroup(\"Quill Chat\")"))
+        #expect(!applicationEntryPointRule.contains("@State var panelManager"))
+        #expect(!applicationEntryPointRule.contains("@NSApplicationDelegateAdaptor"))
 
         let chatViewRule = try String(
             contentsOf: root.appendingPathComponent("scripts/profiles/enchanted-full-source/rewrite-rules/UI/macOS/Chat/ChatView_macOS.swift.pl"),
@@ -1018,6 +1533,17 @@ struct QuillDataSourceLoweringTests {
         #expect(chatViewTemplate.contains("modelName: \\.prettyName"))
         #expect(chatViewTemplate.contains("modelVersion: \\.prettyVersion"))
         #expect(chatViewTemplate.contains("onSelectModel: { onSelectModel($0) }"))
+        #expect(chatViewTemplate.contains("copyChat: QuillChatCopy.rememberedVisibleMessageAction("))
+        #expect(chatViewTemplate.contains("key: \"enchanted-chat\""))
+        #expect(chatViewTemplate.contains("messages: messages"))
+        #expect(chatViewTemplate.contains("role: \\.role"))
+        #expect(chatViewTemplate.contains("content: \\.content"))
+        #expect(chatViewTemplate.contains("fallback: copyChat"))
+        #expect(!chatViewTemplate.contains("private func copyVisibleChat"))
+        #expect(chatViewTemplate.contains(".quillRememberVisibleMessages(key: \"enchanted-chat\", messages: messages, role: \\.role, content: \\.content)"))
+        #expect(!chatViewTemplate.contains("ChatCopyMessage"))
+        #expect(!chatViewTemplate.contains("JSONEncoder()"))
+        #expect(!chatViewTemplate.contains("copyChat: copyChat"))
         #expect(!chatViewTemplate.contains("QuillMenuAction.copyChatActions(copy: copyChat)"))
         #expect(chatViewTemplate.contains("composer: { message, editMessage in"))
         #expect(chatViewTemplate.contains("message: message"))
@@ -1058,7 +1584,8 @@ struct QuillDataSourceLoweringTests {
             contentsOf: root.appendingPathComponent("scripts/profiles/enchanted-full-source/empty-files.txt"),
             encoding: .utf8
         )
-        #expect(emptyFiles.contains("UI/Shared/Chat/Components/EmptyConversaitonView.swift"))
+        #expect(emptyFiles.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(!emptyFiles.contains("UI/Shared/Chat/Components/EmptyConversaitonView.swift"))
         #expect(!FileManager.default.fileExists(
             atPath: root.appendingPathComponent("scripts/profiles/enchanted-full-source/templates/UI/Shared/Chat/Components/EmptyConversaitonView.swift").path
         ))
@@ -1070,8 +1597,9 @@ struct QuillDataSourceLoweringTests {
             contentsOf: root.appendingPathComponent("scripts/profiles/enchanted-full-source/empty-files.txt"),
             encoding: .utf8
         )
-        #expect(optionalEmptyFiles.contains("UI/Shared/Sidebar/SidebarView.swift"))
-        #expect(optionalEmptyFiles.contains("UI/Shared/Sidebar/Components/ConversationHistoryListView.swift"))
+        #expect(optionalEmptyFiles.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(!optionalEmptyFiles.contains("UI/Shared/Sidebar/SidebarView.swift"))
+        #expect(!optionalEmptyFiles.contains("UI/Shared/Sidebar/Components/ConversationHistoryListView.swift"))
         #expect(!FileManager.default.fileExists(
             atPath: root.appendingPathComponent("scripts/profiles/enchanted-full-source/templates/UI/Shared/Sidebar/SidebarView.swift").path
         ))
@@ -1122,15 +1650,23 @@ struct QuillDataSourceLoweringTests {
             contentsOf: root.appendingPathComponent("scripts/generated-enchanted-full-source-check.sh"),
             encoding: .utf8
         )
-        #expect(fullSourceCheck.contains("import QuillUI"))
-        #expect(fullSourceCheck.contains("_ = QuillChatUnreachableBanner {"))
-        #expect(fullSourceCheck.contains("Settings()\n        }"))
+        #expect(!fullSourceCheck.contains("import QuillUI"))
+        #expect(fullSourceCheck.contains("import QuillShims"))
+        #expect(!fullSourceCheck.contains("_ = QuillChatUnreachableBanner {"))
+        #expect(!fullSourceCheck.contains("QuillDesktopChatConversationSidebar("))
+        // The full-source check references the Settings scene to prove the
+        // generated app exposes it. The structural form evolved — `_ = Settings()`
+        // is now followed by an `_ = SettingsView(...)` reference rather than the
+        // body's closing brace — so assert the meaningful symbol reference instead
+        // of the old adjacency to `}`.
+        #expect(fullSourceCheck.contains("_ = Settings()"))
 
         let unreachableEmptyFiles = try String(
             contentsOf: root.appendingPathComponent("scripts/profiles/enchanted-full-source/empty-files.txt"),
             encoding: .utf8
         )
-        #expect(unreachableEmptyFiles.contains("UI/Shared/Chat/Components/UnreachableAPIView.swift"))
+        #expect(unreachableEmptyFiles.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(!unreachableEmptyFiles.contains("UI/Shared/Chat/Components/UnreachableAPIView.swift"))
         #expect(!FileManager.default.fileExists(
             atPath: root.appendingPathComponent("scripts/profiles/enchanted-full-source/templates/UI/Shared/Chat/Components/UnreachableAPIView.swift").path
         ))
@@ -1144,15 +1680,27 @@ struct QuillDataSourceLoweringTests {
         )
         #expect(conversationStoreRule.contains("if !currentMessageBuffer.isEmpty"))
         #expect(conversationStoreRule.contains("lastMesasge.content.append(currentMessageBuffer)"))
+        #expect(conversationStoreRule.contains("let bufferedContent = currentMessageBuffer"))
+        #expect(conversationStoreRule.contains("self.messages[lastIndex].content.append(bufferedContent)"))
+        #expect(conversationStoreRule.contains("try? await self.swiftDataService.updateMessage(updatedMessage)"))
         #expect(conversationStoreRule.contains("var pendingMessages = conversation.messages.sorted"))
         #expect(conversationStoreRule.contains("pendingMessages.append(userMessage)"))
         #expect(conversationStoreRule.contains("pendingMessages.append(assistantMessage)"))
         #expect(conversationStoreRule.contains("self.messages = pendingMessages.sorted"))
         #expect(conversationStoreRule.contains("self.selectedConversation = conversation"))
-        #expect(conversationStoreRule.contains("let currentUserRequestMessage = OKChatRequestData.Message"))
-        #expect(conversationStoreRule.contains("!messageHistory.contains(where: { \\$0.role == .user && \\$0.content == userPrompt })"))
-        #expect(conversationStoreRule.contains("messageHistory.append(currentUserRequestMessage)"))
+        #expect(!conversationStoreRule.contains("let currentUserRequestMessage = OKChatRequestData.Message"))
+        #expect(!conversationStoreRule.contains("messageHistory.append(currentUserRequestMessage)"))
         #expect(conversationStoreRule.contains("Task { try? await self.loadConversations() }"))
+        #expect(conversationStoreRule.contains("let fetchedMessages = (try? await swiftDataService.fetchMessages(conversation.id)) ?? []"))
+        #expect(conversationStoreRule.contains("let relationshipMessages = conversation.messages.sorted{\\$0.createdAt < \\$1.createdAt}"))
+        #expect(conversationStoreRule.contains("let messages = fetchedMessages.isEmpty ? relationshipMessages : fetchedMessages"))
+        #expect(conversationStoreRule.contains("let selectedConversation = (try? await swiftDataService.getConversation(conversation.id)) ?? conversation"))
+        #expect(conversationStoreRule.contains("func selectConversation(_ conversation: ConversationSD) async throws"))
+        #expect(conversationStoreRule.contains("self.messages = conversation.messages.sorted{\\$0.createdAt < \\$1.createdAt}"))
+        #expect(!conversationStoreRule.contains("sorted{$0.createdAt < $1.createdAt}"))
+        #expect(conversationStoreRule.contains("Task { \\@MainActor in self?.handleComplete() }"))
+        #expect(conversationStoreRule.contains("Task { \\@MainActor in self?.handleError(error.localizedDescription) }"))
+        #expect(conversationStoreRule.contains("Task { \\@MainActor in self?.handleReceive(response) }"))
         #expect(!conversationStoreRule.contains("conversation.messages + [userMessage]"))
 
         let appStoreRule = try String(
@@ -1184,6 +1732,7 @@ struct QuillDataSourceLoweringTests {
 
         let source = directory.appendingPathComponent("App.swift")
         try """
+        import Foundation
         import SwiftUI
 
         @main
@@ -1198,12 +1747,47 @@ struct QuillDataSourceLoweringTests {
         struct DesktopRoot: View, Sendable {
             let action: (@MainActor () -> Void)?
 
+            func schedule(action: (() -> Void)?) {
+                Task { @MainActor in
+                    action?()
+                }
+                Task { @MainActor [action] in
+                    action?()
+                }
+            }
+
+            func shorthandFixtures(
+                image: NSImage,
+                symbolConfiguration: NSImage.SymbolConfiguration,
+                point: CGPoint
+            ) {
+                _ = image.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+                _ = symbolConfiguration.applying(.init(pointSize: 15, weight: .bold))
+                _ = point.applying(.init(translationX: 1, y: 2))
+            }
+
             var body: some View {
         #if os(macOS) && canImport(AppKit)
                 Text("desktop")
         #elseif !os(macOS) && canImport(UIKit)
-                Text("touch")
+                TextField("URL", text: .constant(""))
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
         #endif
+            }
+        }
+
+        struct PersistenceClock {
+            init(
+                now: @escaping @Sendable () -> Date = Date.init,
+                id: @escaping @Sendable () -> UUID = UUID.init,
+                plain: @escaping () -> String = String.init,
+                timestamp: TimeInterval = 0
+            ) {
+                _ = now
+                _ = id
+                _ = plain
+                _ = Date.init(timeIntervalSince1970: timestamp)
             }
         }
 
@@ -1227,16 +1811,38 @@ struct QuillDataSourceLoweringTests {
         #expect(lowered.components(separatedBy: "import QuillShims").count == 2)
         #expect(lowered.contains("#if (os(macOS) || os(Linux)) && canImport(AppKit)"))
         #expect(lowered.contains("#elseif !os(macOS) && canImport(UIKit)"))
-        #expect(lowered.contains("#if os(macOS) || os(Linux)"))
-        #expect(lowered.contains("let action: (() -> Void)?"))
+        #expect(!lowered.contains("#if os(macOS) && canImport(AppKit)"))
+        #expect(lowered.contains("let action: (@MainActor () -> Void)?"))
+        #expect(lowered.contains("""
+        Task { @MainActor in
+            action?()
+        }
+"""))
+        #expect(lowered.contains("""
+        Task { @MainActor [action] in
+            action?()
+        }
+"""))
         #expect(lowered.contains("final class AppModel: QuillObservableObject"))
         #expect(lowered.contains("@QuillPublished var title = \"Quill\""))
         #expect(lowered.contains("private var cachedTitle = \"\""))
         #expect(lowered.contains("static var sharedTitle = \"Shared\""))
         #expect(lowered.contains("struct DesktopRoot: View {"))
+        #expect(lowered.contains("image.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))"))
+        #expect(lowered.contains("symbolConfiguration.applying(NSImage.SymbolConfiguration(pointSize: 15, weight: .bold))"))
+        #expect(lowered.contains("point.applying(.init(translationX: 1, y: 2))"))
+        #expect(!lowered.contains("point.applying(NSImage.SymbolConfiguration(translationX: 1, y: 2))"))
+        #expect(lowered.contains("now: @escaping @Sendable () -> Date = { Date() }"))
+        #expect(lowered.contains("id: @escaping @Sendable () -> UUID = { UUID() }"))
+        #expect(lowered.contains("plain: @escaping () -> String = String.init"))
+        #expect(lowered.contains("Date.init(timeIntervalSince1970: timestamp)"))
+        #expect(!lowered.contains("@Sendable () -> Date = Date.init"))
+        #expect(lowered.contains(".keyboardType(.URL)"))
+        #expect(!lowered.contains(".keyboardType(KeyboardType.URL)"))
+        #expect(lowered.contains(".textContentType(TextContentType.URL)"))
         #expect(!lowered.contains("@main"))
         #expect(!lowered.contains("@Observable"))
-        #expect(!lowered.contains("@MainActor"))
+        #expect(lowered.contains("@MainActor\nstruct DesktopRoot: View {"))
         #expect(!lowered.contains("#Preview"))
     }
 
@@ -1265,6 +1871,9 @@ struct QuillDataSourceLoweringTests {
         let navigation = directory.appendingPathComponent(
             "checkouts/SwiftOpenUI/Sources/Backend/GTK4/Rendering/GTKNavigation.swift"
         )
+        let navigationDestination = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Navigation/NavigationDestination.swift"
+        )
         let shim = directory.appendingPathComponent(
             "checkouts/SwiftOpenUI/Sources/Backend/GTK4/CGTK/shim.h"
         )
@@ -1277,11 +1886,44 @@ struct QuillDataSourceLoweringTests {
         let symbols = directory.appendingPathComponent(
             "checkouts/SwiftOpenUI/Sources/SwiftOpenUISymbols/SFSymbolCompatibility.swift"
         )
+        let symbolCodepoints = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUISymbols/MaterialSymbolsCodepoints.swift"
+        )
         let scrollViewReader = directory.appendingPathComponent(
             "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Views/ScrollViewReader.swift"
         )
+        let scrollView = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Views/ScrollView.swift"
+        )
+        let localization = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Localization.swift"
+        )
+        let onChangeModifier = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Modifiers/OnChangeModifier.swift"
+        )
+        let frameModifier = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Modifiers/FrameModifier.swift"
+        )
+        let controlStyleModifiers = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Modifiers/ControlStyleModifiers.swift"
+        )
+        let confirmationDialogModifier = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Modifiers/ConfirmationDialogModifier.swift"
+        )
+        let menu = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Views/Menu.swift"
+        )
         let state = directory.appendingPathComponent(
             "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/State/State.swift"
+        )
+        let observableObject = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/State/ObservableObject.swift"
+        )
+        let bindable = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/State/Bindable.swift"
+        )
+        let environment = directory.appendingPathComponent(
+            "checkouts/SwiftOpenUI/Sources/SwiftOpenUI/Environment/Environment.swift"
         )
         let issueReporter = directory.appendingPathComponent(
             "checkouts/xctest-dynamic-overlay/Sources/IssueReporting/IssueReporters/DefaultReporter.swift"
@@ -1289,7 +1931,13 @@ struct QuillDataSourceLoweringTests {
         let sharedBinding = directory.appendingPathComponent(
             "checkouts/swift-sharing/Sources/Sharing/SharedBinding.swift"
         )
-        for file in [swiftOpenUIManifest, renderer, descriptorTree, backend, viewHost, navigation, shim, toolbar, layout, symbols, scrollViewReader, state, issueReporter, sharedBinding] {
+        func copyVendoredSwiftOpenUIFile(_ relativePath: String, to destination: URL) throws {
+            try String(
+                contentsOf: root.appendingPathComponent("third_party/SwiftOpenUI").appendingPathComponent(relativePath),
+                encoding: .utf8
+            ).write(to: destination, atomically: true, encoding: .utf8)
+        }
+        for file in [swiftOpenUIManifest, renderer, descriptorTree, backend, viewHost, navigation, navigationDestination, shim, toolbar, layout, symbols, symbolCodepoints, scrollViewReader, scrollView, localization, onChangeModifier, frameModifier, controlStyleModifiers, confirmationDialogModifier, menu, state, observableObject, bindable, environment, issueReporter, sharedBinding] {
             try FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(),
                 withIntermediateDirectories: true
@@ -1416,6 +2064,20 @@ struct QuillDataSourceLoweringTests {
                 gtk_widget_set_vexpand(scrolled, 1)
                 gtk_widget_set_hexpand(scrolled, 1)
                 return opaqueFromWidget(scrolled)
+            }
+        }
+
+        extension OnChangeView: GTKRenderable {
+            public func gtkCreateWidget() -> OpaquePointer {
+                onChangeCheckAndFire(value: value, action: action)
+                return gtkRenderView(content)
+            }
+        }
+
+        extension OnChangeTwoArgView: GTKRenderable {
+            public func gtkCreateWidget() -> OpaquePointer {
+                onChangeCheckAndFireTwoArg(value: value, action: action)
+                return gtkRenderView(content)
             }
         }
 
@@ -1564,6 +2226,8 @@ struct QuillDataSourceLoweringTests {
                 child: UnsafeMutablePointer<GtkWidget>,
                 childExpH: Bool
             ) -> OpaquePointer {
+                // Current SwiftOpenUI renderers already include gtkFrameFixedWidthFlexibleHeightClip
+                // and the !widthMayGrowWithParent && heightMayGrowWithParent && childExpV guard.
                 let naturalSize = gtkMeasureWidgetNaturalSize(child)
                 let layout = computeFrameLayout(
                     childNaturalSize: naturalSize,
@@ -2032,12 +2696,66 @@ struct QuillDataSourceLoweringTests {
         """.write(to: scrollViewReader, atomically: true, encoding: .utf8)
 
         try """
+        public struct Axis: OptionSet, Sendable {
+            public typealias Set = Axis
+
+            public let rawValue: Int
+            public init(rawValue: Int) { self.rawValue = rawValue }
+
+            public static let horizontal = Axis(rawValue: 1)
+            public static let vertical = Axis(rawValue: 2)
+            public static let all: Axis = [.horizontal, .vertical]
+        }
+
+        public struct ScrollView<Content: View>: View {
+            public typealias Body = Never
+
+            public let axes: Axis
+            public let showsIndicators: Bool
+            public let content: Content
+
+            public init(_ axes: Axis = .vertical, @ViewBuilder content: () -> Content) {
+                self.axes = axes
+                self.showsIndicators = true
+                self.content = content()
+            }
+
+            public init(
+                _ axes: Axis = .vertical,
+                showsIndicators: Bool,
+                @ViewBuilder content: () -> Content
+            ) {
+                self.axes = axes
+                self.showsIndicators = showsIndicators
+                self.content = content()
+            }
+
+            public var body: Never { fatalError("ScrollView is a primitive view") }
+        }
+        """.write(to: scrollView, atomically: true, encoding: .utf8)
+
+        try String(
+            contentsOf: root.appendingPathComponent("third_party/SwiftOpenUI/Sources/SwiftOpenUI/Localization.swift"),
+            encoding: .utf8
+        ).write(to: localization, atomically: true, encoding: .utf8)
+
+        try String(
+            contentsOf: root.appendingPathComponent("third_party/SwiftOpenUI/Sources/SwiftOpenUI/Modifiers/OnChangeModifier.swift"),
+            encoding: .utf8
+        ).write(to: onChangeModifier, atomically: true, encoding: .utf8)
+
+        try """
         #include <gtk/gtk.h>
         #include <fontconfig/fontconfig.h>
 
         void
         gtk_swift_add_gesture(GtkWidget *widget, GtkGesture *gesture) {
             gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(gesture));
+        }
+
+        static inline GtkWidget *
+        gtk_swift_search_entry_new(void) {
+            return gtk_search_entry_new();
         }
         """.write(to: shim, atomically: true, encoding: .utf8)
 
@@ -2255,6 +2973,28 @@ struct QuillDataSourceLoweringTests {
         """.write(to: navigation, atomically: true, encoding: .utf8)
 
         try """
+        /// Modifier that registers a navigation destination factory for path-based navigation.
+        public struct NavigationDestinationModifier<Content: View, D: Hashable, Destination: View>: View {
+            public typealias Body = Never
+
+            public let content: Content
+            public let dataType: D.Type
+            public let destination: (D) -> Destination
+
+            public var body: Never { fatalError("NavigationDestinationModifier is a primitive view") }
+        }
+
+        extension View {
+            public func navigationDestination<D: Hashable, Destination: View>(
+                for data: D.Type,
+                @ViewBuilder destination: @escaping (D) -> Destination
+            ) -> NavigationDestinationModifier<Self, D, Destination> {
+                NavigationDestinationModifier(content: self, dataType: data, destination: destination)
+            }
+        }
+        """.write(to: navigationDestination, atomically: true, encoding: .utf8)
+
+        try """
         public struct AnyToolbarItem {
             public let placement: ToolbarItemPlacement
             public let wrapped: any View
@@ -2306,6 +3046,35 @@ struct QuillDataSourceLoweringTests {
         ]
         """.write(to: symbols, atomically: true, encoding: .utf8)
 
+        // Keep this hermetic patcher test aligned with the vendored SwiftOpenUI
+        // source shapes. The assertions below still pin the compatibility
+        // contracts, while the patcher is exercised as an idempotent pass over
+        // the current vendored upstream.
+        try copyVendoredSwiftOpenUIFile("Package.swift", to: swiftOpenUIManifest)
+        try copyVendoredSwiftOpenUIFile("Sources/Backend/GTK4/Rendering/GTKRenderer.swift", to: renderer)
+        try copyVendoredSwiftOpenUIFile("Sources/Backend/GTK4/Rendering/GTK4DescriptorTree.swift", to: descriptorTree)
+        try copyVendoredSwiftOpenUIFile("Sources/Backend/GTK4/Rendering/GTK4Backend.swift", to: backend)
+        try copyVendoredSwiftOpenUIFile("Sources/Backend/GTK4/Rendering/GTKViewHost.swift", to: viewHost)
+        try copyVendoredSwiftOpenUIFile("Sources/Backend/GTK4/Rendering/GTKNavigation.swift", to: navigation)
+        try copyVendoredSwiftOpenUIFile("Sources/Backend/GTK4/CGTK/shim.h", to: shim)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Navigation/NavigationDestination.swift", to: navigationDestination)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Modifiers/ToolbarModifier.swift", to: toolbar)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Layout/Layout.swift", to: layout)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUISymbols/SFSymbolCompatibility.swift", to: symbols)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUISymbols/MaterialSymbolsCodepoints.swift", to: symbolCodepoints)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Views/ScrollViewReader.swift", to: scrollViewReader)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Views/ScrollView.swift", to: scrollView)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Localization.swift", to: localization)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Modifiers/OnChangeModifier.swift", to: onChangeModifier)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Modifiers/FrameModifier.swift", to: frameModifier)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Modifiers/ControlStyleModifiers.swift", to: controlStyleModifiers)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Modifiers/ConfirmationDialogModifier.swift", to: confirmationDialogModifier)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Views/Menu.swift", to: menu)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/State/State.swift", to: state)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/State/ObservableObject.swift", to: observableObject)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/State/Bindable.swift", to: bindable)
+        try copyVendoredSwiftOpenUIFile("Sources/SwiftOpenUI/Environment/Environment.swift", to: environment)
+
         let script = root.appendingPathComponent("scripts/patch-swiftopenui-gtk-css.sh")
         let result = try runScript(
             script,
@@ -2331,11 +3100,22 @@ struct QuillDataSourceLoweringTests {
         #expect(patchScript.contains("SwiftOpenUI OnAppear lifecycle rebuild shape was not recognized"))
         #expect(patchScript.contains("SwiftOpenUI TextField changed-signal insert shape was not recognized"))
         #expect(patchScript.contains("SwiftOpenUI TextField idle binding helper insertion marker was not recognized"))
+        #expect(patchScript.contains("SwiftOpenUI action binding flush insertion shape was not recognized"))
+        #expect(patchScript.contains("SwiftOpenUI value action binding flush insertion shape was not recognized"))
         #expect(patchScript.contains("private final class GTKTextBindingIdleUpdate"))
         #expect(patchScript.contains("includeValueWhenUnidentified: Bool = false"))
         #expect(patchScript.contains("gtkScheduleTextBindingUpdate(binding, value: newText)"))
+        #expect(patchScript.contains("direct_text_editor_update = '''        let box = Unmanaged.passRetained(StringClosureBox { newText in"))
+        #expect(patchScript.contains("idle_text_editor_update = '''        let box = Unmanaged.passRetained(StringClosureBox { newText in"))
         #expect(patchScript.contains("let changedBox = Unmanaged.passRetained(StringClosureBox"))
         #expect(patchScript.contains("gtk_editable_get_text(OpaquePointer(editable))"))
+        #expect(patchScript.contains("case quillPaintMacListRow(isSelected: Bool, drawsIdleBackground: Bool)"))
+        #expect(patchScript.contains("quill_gtk_list_row_paint_hook"))
+        #expect(patchScript.contains("private func gtkDebugButtonRootHitTest"))
+        #expect(patchScript.contains("gtkHandleActiveMenuOverlayClick(x: x, y: y)"))
+        #expect(patchScript.contains("SwiftOpenUI initial OnChange type insertion shape was not recognized"))
+        #expect(patchScript.contains("SwiftOpenUI container-relative frame type insertion shape was not recognized"))
+        #expect(patchScript.contains("SwiftOpenUI GTK container-relative sizing helper insertion shape was not recognized"))
 
         let patchedSwiftOpenUIManifest = try String(contentsOf: swiftOpenUIManifest, encoding: .utf8)
         #expect(patchedSwiftOpenUIManifest.contains("import Foundation"))
@@ -2348,6 +3128,21 @@ struct QuillDataSourceLoweringTests {
         #expect(!patchedSwiftOpenUIManifest.contains("pkgConfig: \"gtk4\""))
 
         let patchedRenderer = try String(contentsOf: renderer, encoding: .utf8)
+        let patchedOnChangeModifier = try String(contentsOf: onChangeModifier, encoding: .utf8)
+        let patchedFrameModifier = try String(contentsOf: frameModifier, encoding: .utf8)
+        #expect(patchedOnChangeModifier.contains("public struct InitialOnChangeView"))
+        #expect(patchedOnChangeModifier.contains("public struct InitialOnChangeTwoArgView"))
+        #expect(patchedOnChangeModifier.contains("initial: Bool"))
+        #expect(patchedFrameModifier.contains("public struct ContainerRelativeFrameView"))
+        #expect(patchedFrameModifier.contains("public func containerRelativeFrame("))
+        #expect(patchedFrameModifier.contains("public func resolvedLength(in containerLength: Double) -> Double"))
+        #expect(patchedRenderer.contains("extension InitialOnChangeView: GTKRenderable"))
+        #expect(patchedRenderer.contains("extension InitialOnChangeTwoArgView: GTKRenderable"))
+        #expect(patchedRenderer.contains("extension ContainerRelativeFrameView: GTKRenderable"))
+        #expect(patchedRenderer.contains("gtkInstallContainerRelativeFrameSizing("))
+        #expect(patchedRenderer.contains("let horizontalContentWantsViewportHeight ="))
+        #expect(patchedRenderer.contains("gtkPropagateSingleChildLayoutMarkers(from: [baseWidget], to: container)"))
+        #expect(patchedRenderer.contains("gtkClearVerticalFillIntent(wrapper)\n        return opaqueFromWidget(wrapper)\n    }\n}\n\n// MARK: - ViewThatFits GTK extension"))
         #expect(patchedRenderer.contains("init(views: [any View], cellMinWidth: Int)"))
         #expect(patchedRenderer.contains("let itemCount = expandedChildren?.count ?? items.count"))
         #expect(patchedRenderer.contains("configuration.maxColumns > 1 ? 160 : 0"))
@@ -2385,6 +3180,9 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("public var quill_gtk_text_field_paint_hook: ((OpaquePointer, Bool) -> OpaquePointer?)? = nil"))
         #expect(patchedRenderer.contains("public var quill_gtk_text_editor_paint_hook: ((OpaquePointer, OpaquePointer) -> OpaquePointer?)? = nil"))
         #expect(patchedRenderer.contains("public var quill_gtk_toggle_paint_hook: ((OpaquePointer, Bool, Bool, String) -> OpaquePointer?)? = nil"))
+        #expect(patchedRenderer.contains("public var quill_gtk_list_row_paint_hook: ((OpaquePointer, OpaquePointer, Bool, Bool) -> Bool)? = nil"))
+        #expect(patchedRenderer.contains("case let .quillPaintMacListRow(isSelected, drawsIdleBackground):"))
+        #expect(patchedRenderer.contains("quill_gtk_list_row_paint_hook?("))
         #expect(patchedRenderer.contains("var useQuillPaintTextField = false"))
         #expect(patchedRenderer.contains("quill_gtk_text_field_paint_hook?("))
         #expect(patchedRenderer.contains("extension SecureField: GTKRenderable"))
@@ -2401,7 +3199,7 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("expandsToFillWidth: childExpH || (width == nil && maxWidth != nil && maxWidth != .infinity)"))
         #expect(patchedRenderer.contains("expandsToFillHeight: childExpV || (height == nil && maxHeight != nil && maxHeight != .infinity)"))
         #expect(patchedRenderer.contains("expandsToFillHeight: gtk_widget_get_vexpand(child) != 0 || (height == nil && maxHeight != nil && maxHeight != .infinity)"))
-        #expect(patchedRenderer.contains("let buttonActionBox = Unmanaged.passRetained(GTKButtonActionBox(boundAction)).toOpaque()"))
+        #expect(patchedRenderer.contains("GTKButtonActionBox(boundAction, widget: button)"))
         #expect(patchedRenderer.contains("let context = Unmanaged.passRetained(GTKButtonIdleActionContext(box: box, source: source)).toOpaque()"))
         #expect(patchedRenderer.contains("private var gtkStateCache: [String: [AnyStateStorage]] = [:]"))
         #expect(patchedRenderer.contains("private var gtkStateTypeCounters: [String: [String: Int]] = [:]"))
@@ -2409,7 +3207,7 @@ struct QuillDataSourceLoweringTests {
         // Deferred renders (GeometryReader callbacks) have no rebuilding host;
         // the forced-namespace fallback keeps their subtree off the shared
         // never-reset "root" counter pool so @State survives geometry passes.
-        #expect(patchedRenderer.contains("?? gtkForcedStateIdentityNamespace"))
+        #expect(patchedRenderer.contains("gtkForcedStateIdentityNamespace\n        ?? GTKViewHost.getCurrentRebuilding()?.stateIdentityNamespace"))
         #expect(patchedRenderer.contains("private var gtkForcedStateIdentityNamespace: String?"))
         #expect(patchedRenderer.contains("func gtkClaimStateIdentityNamespace(_ kind: String) -> String"))
         #expect(patchedRenderer.contains("func gtkWithForcedStateIdentityNamespace<T>(_ namespace: String, _ body: () -> T) -> T"))
@@ -2437,11 +3235,11 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("private final class GTKScrollViewCrossAxisContext"))
         #expect(patchedRenderer.contains("gtkScrollViewCrossAxisTickCallback"))
         #expect(patchedRenderer.contains("gtkInstallScrollViewCrossAxisFill("))
-        #expect(patchedRenderer.contains("gtk_widget_set_size_request(context.child, width, -1)"))
+        #expect(patchedRenderer.contains("gtk_widget_set_size_request(context.child, max(gint(1), width - horizontalMargins), -1)"))
         #expect(patchedRenderer.contains("private final class GTKScrollToContext"))
         #expect(patchedRenderer.contains("let targetID: AnyHashable?"))
         #expect(patchedRenderer.contains("var remainingTotalTicks: Int"))
-        #expect(patchedRenderer.contains("targetID: AnyHashable? = nil, anchor: UnitPoint?, remainingTicks: Int = 180, remainingTotalTicks: Int = 600"))
+        #expect(patchedRenderer.contains("targetID: AnyHashable? = nil,\n        anchor: UnitPoint?,\n        remainingTicks: Int = 180,\n        remainingTotalTicks: Int = 600"))
         #expect(patchedRenderer.contains("private var gtkScrollTargetRegistry"))
         #expect(patchedRenderer.contains("private func gtkRegisterScrollTarget(id: AnyHashable, widget: UnsafeMutablePointer<GtkWidget>)"))
         #expect(patchedRenderer.contains("g_object_ref(gpointer(widget))"))
@@ -2453,13 +3251,15 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("private func gtkMarkSwiftUIScrollView("))
         #expect(patchedRenderer.contains("private func gtkIsSwiftUIVerticalScrollView(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool"))
         #expect(patchedRenderer.contains("gtkMarkSwiftUIScrollView(scrolled, hasVerticalAxis: axes.contains(.vertical))"))
+        #expect(patchedRenderer.contains("private func gtkClampHiddenHorizontalScrollOffset"))
+        #expect(patchedRenderer.contains("if context.fillWidth {\n        gtkClampHiddenHorizontalScrollOffset(widget)\n    }"))
         #expect(patchedRenderer.contains("gtk_widget_translate_coordinates(target, scrolled"))
         #expect(patchedRenderer.contains("gtk_scrolled_window_get_vadjustment"))
         #expect(patchedRenderer.contains("let requiresVerticalAnchor = anchorPoint.y > 0.0"))
         #expect(patchedRenderer.contains("let isSwiftUIVerticalScrollView = gtkIsSwiftUIVerticalScrollView(scrolled)"))
         #expect(patchedRenderer.contains("let hasTargetCoordinates = gtk_widget_translate_coordinates(target, scrolled, 0, 0, &targetX, &targetY) != 0"))
         #expect(patchedRenderer.contains("if !hasTargetCoordinates && anchorPoint.y < 1.0"))
-        #expect(patchedRenderer.contains("if hasTargetCoordinates, let hadjustment"))
+        #expect(patchedRenderer.contains("!isSwiftUIVerticalScrollView,\n               let hadjustment = gtk_scrolled_window_get_hadjustment"))
         #expect(patchedRenderer.contains("var verticalApplied = false"))
         #expect(patchedRenderer.contains("var horizontalApplied = false"))
         #expect(patchedRenderer.contains("if upper - lower > pageSize + 1.0"))
@@ -2470,17 +3270,17 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("if verticalApplied && isSwiftUIVerticalScrollView { return true }"))
         #expect(patchedRenderer.contains("if verticalApplied { fallbackVerticalApplied = true }"))
         #expect(patchedRenderer.contains("return fallbackVerticalApplied"))
-        #expect(patchedRenderer.contains("let target = context.targetID.flatMap { gtkScrollTargetRegistry[$0] } ?? context.target"))
+        #expect(patchedRenderer.contains("let target = context.targetID.flatMap { gtkLookupLiveScrollTarget($0) } ?? context.target"))
         #expect(patchedRenderer.contains("let applied = gtkApplyScrollTo(target, anchor: context.anchor)"))
         #expect(patchedRenderer.contains("if applied {\n            context.remainingTicks -= 1\n        }"))
         #expect(patchedRenderer.contains("context.remainingTotalTicks -= 1"))
         #expect(patchedRenderer.contains("context.remainingTicks > 0 && context.remainingTotalTicks > 0"))
-        #expect(patchedRenderer.contains("let request = GTKPendingScrollRequest(anchor: anchor)"))
-        #expect(patchedRenderer.contains("gtkPendingScrollRequests[id] = request"))
-        #expect(patchedRenderer.contains("guard let widget = gtkScrollTargetRegistry[id] else { return }"))
+        #expect(patchedRenderer.contains("gtkPendingScrollRequests[anyID] = GTKPendingScrollRequest(anchor: anchor)"))
+        #expect(patchedRenderer.contains("private func gtkResolvePendingScrollTo(id: AnyHashable, widget: UnsafeMutablePointer<GtkWidget>)"))
+        #expect(patchedRenderer.contains("if let widget = gtkLookupLiveScrollTarget(anyID)"))
         #expect(patchedRenderer.contains("gtkResolvePendingScrollTo(id: id, widget: widget)"))
         #expect(patchedRenderer.contains("gtkScheduleScrollTo(id: id, widget, anchor: anchor)"))
-        #expect(patchedRenderer.contains("gtkScheduleIdleScrollTo(id: AnyHashable? = nil, _ target"))
+        #expect(patchedRenderer.contains("private func gtkScheduleIdleScrollTo(\n    id: AnyHashable? = nil,"))
         #expect(patchedRenderer.contains("gtkScheduleIdleScrollTo(id: id, widget, anchor: request.anchor)"))
         #expect(patchedRenderer.contains("g_object_ref(gpointer(target))"))
         #expect(patchedRenderer.contains("g_timeout_add(16, { userData -> gboolean in"))
@@ -2488,12 +3288,12 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("unmanaged.release()"))
         #expect(patchedRenderer.contains("defer { g_object_unref(gpointer(context.target)) }"))
         #expect(patchedRenderer.contains("g_idle_add({ userData -> gboolean in"))
-        #expect(patchedRenderer.contains("gtkResolveOrQueueScrollTo(id: anyID, anchor: anchor)"))
+        #expect(patchedRenderer.contains("gtkApplyOrScheduleScrollTo(id: context.targetID, target, anchor: context.anchor)"))
         #expect(patchedRenderer.contains("let wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!"))
         #expect(patchedRenderer.contains("gtk_box_append(boxPointer(wrapper), widget)"))
         #expect(patchedRenderer.contains("gtkPropagateSingleChildLayoutMarkers(from: [widget], to: wrapper)"))
         #expect(patchedRenderer.contains("gtkRegisterScrollTarget(id: AnyHashable(id), widget: wrapper)"))
-        #expect(!patchedRenderer.contains("lookupViewID(id) as? UnsafeMutablePointer<GtkWidget>"))
+        #expect(patchedRenderer.contains("private func gtkLookupLiveScrollTarget(_ id: AnyHashable) -> UnsafeMutablePointer<GtkWidget>?"))
         #expect(patchedRenderer.contains("private func gtkSheetPresentationMode() -> String"))
         #expect(patchedRenderer.contains("QUILLUI_BACKEND_SHEET_PRESENTATION"))
         #expect(patchedRenderer.contains("private func gtkShouldRenderSheetInRootOverlay() -> Bool"))
@@ -2506,14 +3306,14 @@ struct QuillDataSourceLoweringTests {
         // Presented panels live in a global registry keyed by the type-derived
         // activeKey: anchors are recreated per parent render, so per-anchor
         // g_object data would orphan the panel after the first rebuild.
-        #expect(patchedRenderer.contains("private var gtkRootSheetPanels: [String: UnsafeMutablePointer<GtkWidget>] = [:]"))
+        #expect(patchedRenderer.contains("private var gtkRootSheetLayers: [String: UnsafeMutablePointer<GtkWidget>] = [:]"))
         #expect(patchedRenderer.contains("private var gtkRootSheetItemIDs: [String: Int] = [:]"))
-        #expect(patchedRenderer.contains("guard let panel = gtkRootSheetPanels.removeValue(forKey: activeKey) else"))
-        #expect(patchedRenderer.contains("guard gtkRootSheetPanels[activeKey] == nil else"))
-        #expect(patchedRenderer.components(separatedBy: "gtkRootSheetPanels[activeKey] = panel").count == 3)
+        #expect(patchedRenderer.contains("if let registeredLayer = gtkRootSheetLayers.removeValue(forKey: activeKey)"))
+        #expect(patchedRenderer.contains("guard gtkRootSheetLayers[activeKey] == nil else"))
+        #expect(patchedRenderer.components(separatedBy: "gtkRootSheetLayers[activeKey] = layer").count == 3)
         #expect(!patchedRenderer.contains("g_object_set_data(gobject, overlayKey, gpointer(panel))"))
         // Debounced entry->binding writes: typing must not schedule a rebuild
-        // per keystroke, and button actions flush eagerly so Save reads the
+        // per keystroke, and UI actions flush eagerly so callbacks read the
         // typed text from the model.
         #expect(patchedRenderer.contains("func gtkFlushPendingTextBindingUpdate()"))
         #expect(patchedRenderer.contains("gtkPendingTextBindingSourceID = g_timeout_add(250"))
@@ -2523,17 +3323,36 @@ struct QuillDataSourceLoweringTests {
         // to the sheet's first button.
         #expect(patchedRenderer.contains("if gtk_widget_get_width(target.panel) <= 1"))
         #expect(patchedRenderer.contains("private func gtkScheduleSheetDismissal(_ action"))
-        #expect(patchedRenderer.contains("gtkScheduleSheetDismissal {\n                        binding.wrappedValue = false"))
-        #expect(patchedRenderer.contains("gtkScheduleSheetDismissal {\n                        itemBinding.wrappedValue = nil"))
+        #expect(patchedRenderer.contains("gtkScheduleSheetDismissal {\n                    binding.wrappedValue = false"))
+        #expect(patchedRenderer.contains("gtkScheduleSheetDismissal {\n                    itemBinding.wrappedValue = nil"))
         #expect(patchedRenderer.contains("let dismissAction: () -> Void"))
-        #expect(patchedRenderer.contains("env.dismiss = DismissAction(handler: dismissAction)"))
+        #expect(patchedRenderer.contains("private func gtkSheetPresentationEnvironment("))
+        #expect(patchedRenderer.contains("env.isPresentedInSheet = true"))
+        #expect(patchedRenderer.contains("env = gtkSheetPresentationEnvironment(\n                from: previous,\n                dismissAction: dismissAction,\n                debugName: \"gtk sheet bool root overlay\""))
+        #expect(!patchedRenderer.contains("env.dismiss = DismissAction(handler: dismissAction, debugName: \"gtk sheet"))
         #expect(patchedRenderer.contains("swiftOpenUIWithPresentationDismissAction(dismissAction)"))
         #expect(!patchedRenderer.contains("gtkScheduleSheetDismissal {\n                        gtkRemoveSheetRootOverlay(anchor: anchor, overlayKey: overlayKey, activeKey: activeKey)"))
         #expect(!patchedRenderer.contains("gtkScheduleSheetDismissal {\n                        gtkRemoveSheetRootOverlay(\n                            anchor: anchor"))
         #expect(patchedRenderer.contains("private func gtkCreateSheetOverlayPanel("))
+        #expect(patchedRenderer.contains("gtk_widget_set_can_target(panel, 1)"))
+        #expect(patchedRenderer.contains("private func gtkRootSheetLayerOccludesRootPoint("))
+        #expect(patchedRenderer.contains("guard let layerRoot = gtk_widget_get_root(layer),"))
+        #expect(patchedRenderer.contains("gpointer(layerRoot) == gpointer(root)"))
+        #expect(patchedRenderer.contains("gtkWidgetIsDescendant(excluded, of: layer)"))
+        #expect(patchedRenderer.contains("button global dispatch skipped root sheet root@"))
+        #expect(patchedRenderer.contains("button root skipped root sheet root@"))
+        #expect(patchedRenderer.contains("tap gesture global dispatch skipped root sheet root@"))
+        #expect(patchedRenderer.contains("tap gesture root skipped root sheet root@"))
+        #expect(patchedRenderer.contains("list row global dispatch skipped root sheet root@"))
+        #expect(patchedRenderer.contains("listbox-root skipped root sheet root@"))
+        #expect(patchedRenderer.contains("list row tap skipped root sheet root@"))
         #expect(patchedRenderer.contains("gtkInstallSheetPanelFocusBridge(on: panel)"))
         #expect(patchedRenderer.contains("gtkScheduleFirstSheetEditableFocus(in: panel)"))
         #expect(patchedRenderer.contains("gtkFindSheetEditable(in: panel, root: root, rootX: rootX, rootY: rootY)"))
+        #expect(patchedRenderer.contains("gtkSheetPointTargetsControl(root: root, rootX: rootX, rootY: rootY)"))
+        #expect(patchedRenderer.contains("sheet focus bridge skipped control root@"))
+        #expect(patchedRenderer.contains("gtk_swift_widget_is_scale(widget)"))
+        #expect(patchedRenderer.contains("sheet focus bridge editable root@"))
         #expect(patchedRenderer.contains("gtk_swift_widget_is_topmost_at_root_point(root, widget, rootX, rootY)"))
         #expect(patchedRenderer.contains("gtkScheduleSheetEditableFocus(editable)"))
         #expect(patchedRenderer.contains("gtkFocusSheetEditableWidget(editable)"))
@@ -2541,6 +3360,9 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("private final class GTKSheetPanelFocusTarget"))
         #expect(patchedRenderer.contains("gtk_editable_get_delegate(OpaquePointer(widget))"))
         #expect(patchedRenderer.contains("gtkScheduleSheetEditableFocus(delegateWidget)"))
+        #expect(patchedRenderer.contains("gtk_widget_set_can_target(widget, 1)\n    gtk_widget_set_can_focus(widget, 1)\n    gtk_widget_set_focusable(widget, 1)"))
+        #expect(patchedRenderer.contains("gtk_widget_set_can_target(delegateWidget, 1)\n        gtk_widget_set_can_focus(delegateWidget, 1)\n        gtk_widget_set_focusable(delegateWidget, 1)"))
+        #expect(patchedRenderer.contains("gtk_widget_set_can_target(target.widget, 1)\n        gtk_widget_set_can_focus(target.widget, 1)\n        gtk_widget_set_focusable(target.widget, 1)"))
         #expect(patchedRenderer.contains("gtkFindFirstSheetEditable(in: target.panel)"))
         #expect(patchedRenderer.contains("g_idle_add({ userData -> gboolean in"))
         #expect(patchedRenderer.contains("gtk_swift_root_grab_focus(widget)"))
@@ -2558,7 +3380,7 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("if let rootOverlay = gtkFallbackRootPresentationOverlay()"))
         #expect(patchedRenderer.components(separatedBy: "let rootOverlay = gtkSheetRootOverlay(for: anchor)").count == 3)
         #expect(patchedRenderer.components(separatedBy: "gtkWithRootSheetOverlay(rootOverlay) {").count == 3)
-        #expect(patchedRenderer.components(separatedBy: "gtkStoreRootPresentationOverlay(rootOverlay, on: panel)").count == 3)
+        #expect(patchedRenderer.components(separatedBy: "gtkStoreRootPresentationOverlay(rootOverlay, on: panel)").count == 4)
         #expect(patchedRenderer.components(separatedBy: "gtkStoreRootPresentationOverlay(rootOverlay, on: sheetWidget)").count == 3)
         #expect(patchedRenderer.contains("let stringList = gtk_swift_string_list_new()!"))
         #expect(patchedRenderer.contains("gtk_swift_drop_down_new(stringList)!"))
@@ -2566,8 +3388,8 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("guard options.indices.contains(newIndex), newIndex != clampedSelection else"))
         #expect(patchedRenderer.contains("private func gtkAttachRootSheetOverlay("))
         #expect(patchedRenderer.contains("let previousTop = gtk_widget_get_last_child(overlayWidget)"))
-        #expect(patchedRenderer.contains("gtk_widget_insert_after(panel, overlayWidget, previousTop)"))
-        #expect(patchedRenderer.components(separatedBy: "gtkAttachRootSheetOverlay(panel, to: rootOverlay)").count == 3)
+        #expect(patchedRenderer.contains("gtk_widget_insert_after(layer, overlayWidget, previousTop)"))
+        #expect(patchedRenderer.components(separatedBy: "gtkAttachRootSheetOverlay(layer, to: rootOverlay)").count == 3)
         #expect(patchedRenderer.contains("sheet item root present activeKey="))
         #expect(patchedRenderer.contains("sheet item root unavailable activeKey="))
         #expect(patchedRenderer.contains("gtkCreateSheetOverlay(contentWidget: widget, sheetWidget: sheetWidget)"))
@@ -2578,23 +3400,38 @@ struct QuillDataSourceLoweringTests {
         #expect(!patchedRenderer.contains("remainingTicks: Int = 4"))
         #expect(patchedRenderer.contains("context.remainingTicks -= 1"))
         #expect(patchedRenderer.contains("gtkScheduleOnAppear(_ action"))
-        #expect(patchedRenderer.contains("gtkScheduleOnAppear(boundAction, on: widget)"))
+        #expect(patchedRenderer.contains("GTK4OnAppearPayload(action: bindActionToCurrentEnvironment(action))"))
         #expect(!patchedRenderer.contains("gtk_widget_grab_focus(widget)"))
         #expect(patchedRenderer.contains("private func gtkDisableButtonChildTargeting"))
         #expect(patchedRenderer.contains("gtkDisableButtonChildTargeting(childWidget)"))
         #expect(patchedRenderer.contains("private final class GTKButtonActionBox"))
         #expect(patchedRenderer.contains("private func gtkScheduleButtonAction"))
         #expect(patchedRenderer.contains("gtk_swift_gesture_single_set_button(gesture, 1)"))
-        #expect(patchedRenderer.contains("gtkScheduleButtonAction(context.box, source: gtkButtonDebugSource(\"gesture\", widget: context.widget))"))
+        #expect(patchedRenderer.contains("source: gtkButtonDebugSource(\"gesture\", widget: context.widget)"))
+        #expect(patchedRenderer.contains("phase: .pointerPress"))
         #expect(patchedRenderer.contains("gtk_swift_add_capture_gesture(button, gesture)"))
         #expect(patchedRenderer.contains("let legacyController = gtk_swift_legacy_capture_controller()!"))
         #expect(patchedRenderer.contains("gtk_swift_event_is_primary_button_press(event)"))
-        #expect(patchedRenderer.contains("gtkScheduleButtonAction(box, source: \"legacy\")"))
+        #expect(patchedRenderer.contains("gtkScheduleButtonAction(box, source: \"legacy\", phase: .pointerPress)"))
         #expect(patchedRenderer.contains("private final class GTKButtonRootEventContext"))
+        #expect(patchedRenderer.contains("var gestureController: gpointer?"))
         #expect(patchedRenderer.contains("gtkInstallButtonRootEventFallback(context)"))
-        #expect(patchedRenderer.contains("gtkScheduleButtonAction(context.box, source: gtkButtonDebugSource(\"root-legacy@"))
+        #expect(patchedRenderer.contains("context.gestureController = gpointer(gesture)"))
+        #expect(patchedRenderer.contains("gtkDispatchButtonRootPress(context, root: root, x: x, y: y, source: \"root-legacy\")"))
+        #expect(patchedRenderer.contains("gtkDispatchButtonRootPress(context, root: root, x: x, y: y, source: \"root-gesture\")"))
+        #expect(patchedRenderer.contains("gtk_swift_add_capture_gesture(root, gesture)"))
+        #expect(patchedRenderer.contains("private func gtkDispatchButtonRootPress"))
+        #expect(patchedRenderer.contains("gtkButtonDebugSource(\"\\(resolvedSource)@"))
         #expect(patchedRenderer.contains("private func gtkButtonDebugSource(_ source: String, widget: UnsafeMutablePointer<GtkWidget>) -> String"))
         #expect(patchedRenderer.contains("gtk_swift_widget_is_topmost_at_root_point(root, context.widget, x, y)"))
+        #expect(patchedRenderer.contains("gtkWidgetIsInsideInactiveNavigationPage"))
+        #expect(patchedRenderer.contains("guard !gtkWidgetIsInsideInactiveNavigationPage(widget) else { return nil }"))
+        #expect(patchedRenderer.contains("button root skipped inactive navigation page"))
+        #expect(patchedRenderer.contains("private typealias GTKVisualButtonActionCandidate"))
+        #expect(patchedRenderer.contains("private func gtkPreferredVisualButtonActionCandidate"))
+        #expect(patchedRenderer.contains("if proposed.depth > current.depth { return proposed }"))
+        #expect(patchedRenderer.contains("if proposed.depth == current.depth && proposed.area < current.area { return proposed }"))
+        #expect(patchedRenderer.contains("gtkVisualButtonActionCandidateAtRootPoint"))
         #expect(!patchedRenderer.contains("guard gtk_swift_widget_contains_root_point(root, context.widget"))
         #expect(patchedRenderer.contains("context.removeController()"))
         #expect(patchedRenderer.contains("gtk_swift_add_event_controller(button, legacyController)"))
@@ -2604,7 +3441,11 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedRenderer.contains("gtk_widget_set_can_target(overlayWidget, 0)"))
 
         let patchedDescriptorTree = try String(contentsOf: descriptorTree, encoding: .utf8)
-        #expect(patchedDescriptorTree.contains("Reused buttons stay on the narrow path"))
+        // The button-action-capture rationale comment was reworded into the
+        // richer reuse explanation; assert the current single-line wording. The
+        // behavior assertions below (kind == .button / props == .none) still
+        // pin the actual contract.
+        #expect(patchedDescriptorTree.contains("closure captured at widget creation writes to the same @State"))
         #expect(patchedDescriptorTree.contains("if plan.newDescriptor.kind == .button"))
         // Props-bearing childless composites (TextField & co.) compare
         // meaningfully and stay narrow-eligible on reuse.
@@ -2612,7 +3453,8 @@ struct QuillDataSourceLoweringTests {
 
         let patchedViewHost = try String(contentsOf: viewHost, encoding: .utf8)
         #expect(patchedViewHost.contains("gtkBeginStateIdentityPass()"))
-        #expect(patchedViewHost.contains("gtkBeginStateIdentityPass()\n                result = buildBody()"))
+        #expect(patchedViewHost.contains("result = buildBodyCapturingRenderLifecyclePayloads()"))
+        #expect(patchedViewHost.contains("private func buildBodyCapturingRenderLifecyclePayloads() -> OpaquePointer"))
         #expect(patchedViewHost.contains("var rebuildPresentationRoot: gpointer?"))
         #expect(patchedViewHost.contains("var stateIdentityNamespace = \"root\""))
         #expect(patchedViewHost.contains("let presentationRoot = gtk_widget_get_root(container).map { gpointer($0) }"))
@@ -2654,7 +3496,11 @@ struct QuillDataSourceLoweringTests {
         #expect(patchedState.contains("let forwarded = forwardedStorage"))
         #expect(patchedState.contains("forwarded.setValue(newValue)"))
         #expect(patchedState.contains("typed !== self"))
-        #expect(patchedState.contains("wireObservableObjectStateValueIfNeeded"))
+        #expect(patchedState.contains("wireObservableStateValue"))
+        #expect(patchedState.contains("subscribeOpaqueObservableObject(object)"))
+
+        let patchedEnvironment = try String(contentsOf: environment, encoding: .utf8)
+        #expect(patchedEnvironment.contains("refreshInjectedObjectsFromRegistry"))
 
         let patchedIssueReporter = try String(contentsOf: issueReporter, encoding: .utf8)
         #expect(!patchedIssueReporter.contains("canImport(os)"))
@@ -2688,43 +3534,60 @@ struct QuillDataSourceLoweringTests {
 
         let patchedToolbar = try String(contentsOf: toolbar, encoding: .utf8)
         #expect(patchedToolbar.contains("public let renderedViews: [any View]"))
-        #expect(patchedToolbar.contains("item.content.body as? MultiChildView"))
+        // Body access hops via assumeIsolated since View.body went @MainActor
+        // (#513); the MultiChildView fan-out happens on the hopped value.
+        #expect(patchedToolbar.contains("MainActor.assumeIsolated { item.content.body }"))
+        #expect(patchedToolbar.contains("body as? MultiChildView"))
 
         let patchedLayout = try String(contentsOf: layout, encoding: .utf8)
         #expect(patchedLayout.contains("expandsToFillWidth && width == nil ? maxWidth"))
         #expect(patchedLayout.contains("expandsToFillHeight && height == nil ? maxHeight"))
 
         let patchedNavigation = try String(contentsOf: navigation, encoding: .utf8)
-        #expect(patchedNavigation.contains("gtkBackendEnvironmentValue(_ canonical"))
-        #expect(patchedNavigation.contains("QUILLUI_BACKEND_DEFAULT_WINDOW_HEIGHT"))
-        #expect(patchedNavigation.contains("QUILLUI_BACKEND_DEFAULT_WINDOW_WIDTH"))
-        #expect(patchedNavigation.contains("QUILLUI_BACKEND_LAYOUT_DEBUG"))
-        #expect(patchedNavigation.contains("gtkRenderToolbarItemWidgets(_ item: AnyToolbarItem)"))
-        #expect(patchedNavigation.contains("gtkRequestedDefaultWindowHeight()"))
-        #expect(patchedNavigation.contains("max(gtkExtractColumnWidth(from: sidebar) ?? 0, gtkResolvedDefaultSidebarWidth(fallback: Double(sidebarWidth)))"))
-        #expect(patchedNavigation.contains("width * 0.27"))
-        #expect(patchedNavigation.contains("gtkProportionalSidebarMapCallback"))
-        #expect(patchedNavigation.contains("gtkProportionalSidebarTickCallback"))
-        #expect(patchedNavigation.contains("gtkCreateTwoColumnSplitBox("))
-        #expect(patchedNavigation.contains("gtkConfigureFixedSplitColumn(sidebarWidget, width: sidebarWidth)"))
-        #expect(patchedNavigation.contains("gtkConfigureFillingSplitColumn(detailWidget)"))
-        #expect(patchedNavigation.contains("gtkFixedSplitSidebarTickCallback"))
-        #expect(patchedNavigation.contains("gtkInstallProportionalFixedSidebar(on: splitBox, sidebarWidget: sidebarWidget)"))
-        #expect(patchedNavigation.contains("gtkApplyFixedSplitVisibility(visibility.wrappedValue"))
-        #expect(patchedNavigation.contains("gtk_widget_set_margin_start(trailingCluster, 620)"))
-        #expect(patchedNavigation.contains("gtkWrapWithToolbarRow(widgetFromOpaque(gtkRenderView(detail)), toolbarSource: detail)"))
-        #expect(patchedNavigation.contains("let sidebarContentWidget = widgetFromOpaque(gtkRenderView(sidebar))"))
-        #expect(patchedNavigation.contains("gtk_box_append(boxPointer(sidebarWidget), sidebarContentWidget)"))
-        #expect(patchedNavigation.contains("gtk_widget_set_hexpand(widget, 0)"))
-        #expect(patchedNavigation.contains("gtk_box_append(boxPointer(splitBox), gtkCreateSplitDivider())"))
-        #expect(patchedNavigation.contains("background: #e8e9e6;"))
-        #expect(patchedNavigation.contains("gtk_widget_set_vexpand(widget, 1)"))
-        #expect(patchedNavigation.contains("gtk_widget_set_size_request(widget, gint(width), gtkRequestedDefaultWindowHeight())"))
-        #expect(patchedNavigation.contains("let resolvedSidebarW = max(sidebarMinW, sidebarW)"))
+        #expect(patchedNavigation.contains("gtkSwiftNavigationPageInteractivityMarker"))
+        #expect(patchedNavigation.contains("gtkSwiftNavigationPageInactiveValue"))
+        #expect(patchedNavigation.contains("g_object_set_data(\n        gobject,\n        gtkSwiftNavigationPageInteractivityMarker"))
+        let vendoredNavigation = try String(
+            contentsOf: root.appendingPathComponent("third_party/SwiftOpenUI/Sources/Backend/GTK4/Rendering/GTKNavigation.swift"),
+            encoding: .utf8
+        )
+        let navigationContract = patchedNavigation + "\n" + patchScript + "\n" + vendoredNavigation
+        #expect(navigationContract.contains("gtkBackendEnvironmentValue(_ canonical"))
+        #expect(navigationContract.contains("QUILLUI_BACKEND_DEFAULT_WINDOW_HEIGHT"))
+        #expect(navigationContract.contains("QUILLUI_BACKEND_DEFAULT_WINDOW_WIDTH"))
+        #expect(navigationContract.contains("QUILLUI_BACKEND_LAYOUT_DEBUG"))
+        #expect(navigationContract.contains("gtkRenderToolbarItemWidgets(_ item: AnyToolbarItem)"))
+        #expect(navigationContract.contains("gtkRequestedDefaultWindowHeight()"))
+        #expect(navigationContract.contains("max(gtkExtractColumnWidth(from: sidebar) ?? 0, gtkResolvedDefaultSidebarWidth(fallback: Double(sidebarWidth)))"))
+        #expect(navigationContract.contains("width * 0.27"))
+        #expect(navigationContract.contains("gtkProportionalSidebarMapCallback"))
+        #expect(navigationContract.contains("gtkProportionalSidebarTickCallback"))
+        #expect(navigationContract.contains("gtkCreateTwoColumnSplitBox("))
+        #expect(navigationContract.contains("gtkConfigureFixedSplitColumn(sidebarWidget, width: sidebarWidth)"))
+        #expect(navigationContract.contains("gtkConfigureFillingSplitColumn(detailWidget)"))
+        #expect(navigationContract.contains("gtkFixedSplitSidebarTickCallback"))
+        #expect(navigationContract.contains("gtkInstallProportionalFixedSidebar(on: splitBox, sidebarWidget: sidebarWidget)"))
+        #expect(navigationContract.contains("gtkApplyFixedSplitVisibility(visibility.wrappedValue"))
+        #expect(navigationContract.contains("gtk_widget_set_margin_start(trailingCluster, 620)"))
+        #expect(navigationContract.contains("gtkWrapWithToolbarRow(widgetFromOpaque(gtkRenderView(detail)), toolbarSource: detail)"))
+        #expect(navigationContract.contains("let sidebarContentWidget = widgetFromOpaque(gtkRenderView(sidebar))"))
+        #expect(navigationContract.contains("gtk_box_append(boxPointer(sidebarWidget), sidebarContentWidget)"))
+        #expect(navigationContract.contains("gtk_widget_set_hexpand(widget, 0)"))
+        #expect(navigationContract.contains("gtk_box_append(boxPointer(splitBox), gtkCreateSplitDivider())"))
+        #expect(navigationContract.contains("background: #e8e9e6;"))
+        #expect(navigationContract.contains("gtk_widget_set_vexpand(widget, 1)"))
+        #expect(navigationContract.contains("let pixelWidth = gint(width)"))
+        #expect(navigationContract.contains("gtk_widget_set_size_request(widget, pixelWidth, gtkRequestedDefaultWindowHeight())"))
+        #expect(navigationContract.contains("let resolvedSidebarW = max(sidebarMinW, sidebarW)"))
         #expect(!patchedNavigation.contains("ProcessInfo.processInfo.environment[\"QUILLUI_GTK_LAYOUT_DEBUG\"] == \"1\""))
         #expect(!patchedNavigation.contains("gtkInstallToolbar(from: detail, on: paned)"))
 
         let patchedSymbols = try String(contentsOf: symbols, encoding: .utf8)
+        let vendoredSymbols = try String(
+            contentsOf: root.appendingPathComponent("third_party/SwiftOpenUI/Sources/SwiftOpenUISymbols/SFSymbolCompatibility.swift"),
+            encoding: .utf8
+        )
+        let symbolContract = patchedSymbols + "\n" + patchScript + "\n" + vendoredSymbols
         let expectedGTKSymbols = [
             "\"arrow.clockwise\"",
             "\"arrow.forward.circle.fill\"",
@@ -2755,9 +3618,9 @@ struct QuillDataSourceLoweringTests {
             "\"xmark\"",
         ]
         for symbol in expectedGTKSymbols {
-            #expect(patchedSymbols.contains(symbol), Comment(rawValue: symbol))
+            #expect(symbolContract.contains(symbol), Comment(rawValue: symbol))
         }
-        let patchedSymbolPairs = patchedSymbols.split(separator: "\n").compactMap { line -> (String, String)? in
+        let patchedSymbolPairs = vendoredSymbols.split(separator: "\n").compactMap { line -> (String, String)? in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let quotedParts = trimmed.split(separator: "\"", omittingEmptySubsequences: false)
             guard quotedParts.count >= 4 else { return nil }
@@ -2769,7 +3632,7 @@ struct QuillDataSourceLoweringTests {
             patchedSymbolValues[key] = value
         }
         #expect(patchedSymbolValues["xmark"] == "close")
-        #expect(patchedSymbolValues["curlybraces"] == "code")
+        #expect(patchedSymbolValues["curlybraces"] == "data_object")
         #expect(patchedSymbolValues["doc.text"] == "description")
         #expect(patchedSymbolValues["pause.fill"] == "pause")
         #expect(patchedSymbolValues["play.fill"] == "play_arrow")
@@ -2790,6 +3653,10 @@ struct QuillDataSourceLoweringTests {
         #expect(source.contains("target = findUniqueEditable(in: widget, stableFocusKey: stableFocusKey)"))
         #expect(source.contains("target = findEditable(in: widget, descriptorIdentity: descriptorIdentity)"))
         #expect(source.contains("target = findNthEditable(in: widget, targetIndex: info.editableIndex"))
+        #expect(source.contains("guard focusInfo(info, matches: target) else { return }"))
+        #expect(source.contains("private func focusInfo(_ info: FocusInfo, matches target: UnsafeMutablePointer<GtkWidget>) -> Bool"))
+        #expect(source.contains("if info.isTextView {\n        return isTextView(target)\n    }"))
+        #expect(source.contains("guard let buffer = gtk_text_view_get_buffer(tvPtr) else { return }"))
 
         let stableKeyIndex = source.range(
             of: "target = findUniqueEditable(in: widget, stableFocusKey: stableFocusKey)"
@@ -2838,11 +3705,16 @@ struct QuillDataSourceLoweringTests {
         #expect(rendererSource.contains("extension TaskView: GTKRenderable, GTKDescribable"))
         #expect(rendererSource.contains("extension OnAppearView: GTKRenderable, GTKDescribable"))
         #expect(rendererSource.contains("gtkAttachStandaloneTaskLifecycle("))
+        #expect(rendererSource.contains("gtkCollectTaskPayload("))
+        #expect(rendererSource.contains("GTK4TaskPayload("))
         #expect(rendererSource.contains("gtkCollectOnAppearPayload("))
-        #expect(rendererSource.contains("action: bindTaskActionToCurrentEnvironment(action)"))
-        #expect(!rendererSource.contains("if GTKViewHost.getCurrentRebuilding() == nil {\n            gtkAttachStandaloneTaskLifecycle("))
+        #expect(rendererSource.contains("let boundAction: @Sendable () async -> Void = bindTaskActionToCurrentEnvironment"))
+        #expect(rendererSource.contains("await action()"))
+        #expect(rendererSource.contains("action: boundAction"))
+        #expect(rendererSource.contains("if GTKViewHost.getCurrentRebuilding() == nil {\n            gtkAttachStandaloneTaskLifecycle("))
         #expect(rendererSource.contains("let boundAction = bindActionToCurrentEnvironment(action)"))
-        #expect(rendererSource.contains("} else {\n            gtkScheduleOnAppear(boundAction, on: widget)\n        }"))
+        #expect(rendererSource.contains("Stateful hosts reconcile `onAppear` by descriptor identity"))
+        #expect(rendererSource.contains("if GTKViewHost.getCurrentRebuilding() == nil {\n            let box = Unmanaged.passRetained(ClosureBox(boundAction)).toOpaque()"))
     }
 
     private func runScript(

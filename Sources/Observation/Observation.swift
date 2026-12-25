@@ -1,8 +1,26 @@
 import Foundation
 
 #if os(Linux)
-@attached(member, names: named(access), named(withMutation))
+@_exported import Combine
+
+#if !QUILLUI_NO_OBSERVATION_MACROS
+@attached(member)
 @attached(memberAttribute)
-@attached(conformance)
+@attached(extension, conformances: Observable)
 public macro Observable() = #externalMacro(module: "QuillDataMacros", type: "QuillObservableMacro")
+
+@attached(peer)
+public macro ObservationIgnored() = #externalMacro(module: "QuillDataMacros", type: "QuillAttributeMacro")
+#endif
+
+public protocol Observable: ObservableObject {}
+
+@discardableResult
+public func withObservationTracking<T>(
+    _ apply: () throws -> T,
+    onChange: @escaping @Sendable () -> Void
+) rethrows -> T {
+    _ = onChange
+    return try apply()
+}
 #endif

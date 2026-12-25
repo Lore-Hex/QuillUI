@@ -111,4 +111,3 @@ public struct TelegramCore_TelegramMediaFile: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

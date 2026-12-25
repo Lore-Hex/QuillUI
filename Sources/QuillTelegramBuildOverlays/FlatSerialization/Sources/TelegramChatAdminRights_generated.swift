@@ -38,4 +38,3 @@ public struct TelegramCore_TelegramChatAdminRights: FlatBufferObject, Verifiable
     _v.finish()
   }
 }
-

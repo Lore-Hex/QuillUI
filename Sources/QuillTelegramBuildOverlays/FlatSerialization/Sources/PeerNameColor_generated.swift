@@ -38,4 +38,3 @@ public struct TelegramCore_PeerNameColor: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

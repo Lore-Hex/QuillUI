@@ -75,4 +75,3 @@ public struct TelegramCore_InstantPage: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

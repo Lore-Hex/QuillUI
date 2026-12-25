@@ -354,4 +354,3 @@ public struct TelegramCore_StickerPackReference: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

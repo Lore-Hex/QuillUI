@@ -1736,4 +1736,3 @@ public struct TelegramCore_InstantPageRelatedArticle: FlatBufferObject, Verifiab
     _v.finish()
   }
 }
-

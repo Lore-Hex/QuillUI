@@ -44,4 +44,3 @@ public struct TelegramCore_TelegramChatBannedRights: FlatBufferObject, Verifiabl
     _v.finish()
   }
 }
-

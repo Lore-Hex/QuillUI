@@ -558,4 +558,3 @@ public struct TelegramCore_TelegramMediaFileAttribute: FlatBufferObject, Verifia
     _v.finish()
   }
 }
-

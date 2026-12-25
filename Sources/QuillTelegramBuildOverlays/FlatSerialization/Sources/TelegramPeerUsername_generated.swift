@@ -45,4 +45,3 @@ public struct TelegramCore_TelegramPeerUsername: FlatBufferObject, Verifiable {
     _v.finish()
   }
 }
-

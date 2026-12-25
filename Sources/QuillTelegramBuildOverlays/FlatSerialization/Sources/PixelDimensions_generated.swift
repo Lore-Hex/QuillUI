@@ -46,4 +46,3 @@ public struct TelegramCore_PixelDimensions_Mutable: FlatBufferObject {
   public var width: Int32 { return _accessor.readBuffer(of: Int32.self, at: 0) }
   public var height: Int32 { return _accessor.readBuffer(of: Int32.self, at: 4) }
 }
-

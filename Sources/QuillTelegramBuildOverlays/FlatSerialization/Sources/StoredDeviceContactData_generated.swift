@@ -97,4 +97,3 @@ public struct TelegramCore_StoredDeviceContactData: FlatBufferObject, Verifiable
     _v.finish()
   }
 }
-

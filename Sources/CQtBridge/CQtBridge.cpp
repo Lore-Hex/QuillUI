@@ -12,14 +12,19 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QByteArray>
+#include <QCalendarWidget>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDate>
+#include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QGridLayout>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QList>
 #include <QListView>
@@ -28,8 +33,10 @@
 #include <QMenu>
 #include <QObject>
 #include <QPixmap>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRect>
+#include <QResizeEvent>
 #include <QSize>
 #include <QScrollArea>
 #include <QString>
@@ -39,7 +46,10 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <memory>
+#include <utility>
 
 namespace {
 
@@ -50,6 +60,8 @@ inline QWidget *asWidget(QuillQtWidgetHandle handle) {
 inline QString utf8(const char *value) {
     return value == nullptr ? QString() : QString::fromUtf8(value);
 }
+
+bool widgetContains(QWidget *root, QWidget *candidate);
 
 QSize resolvedWidgetSize(QWidget *target) {
     if (target == nullptr) {
@@ -150,6 +162,536 @@ public:
 private:
     Qt::Orientation orientation_ = Qt::Horizontal;
 };
+
+class QuillQtLabel final : public QLabel {
+public:
+    explicit QuillQtLabel(const QString &text, QWidget *parent = nullptr)
+        : QLabel(parent), fullText(text)
+    {
+        QLabel::setText(text);
+    }
+
+    Qt::TextElideMode quillElideMode() const {
+        return elideMode;
+    }
+
+    void setQuillElideMode(Qt::TextElideMode mode) {
+        if (elideMode == mode) {
+            return;
+        }
+        elideMode = mode;
+        updateDisplayedText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QLabel::resizeEvent(event);
+        updateDisplayedText();
+    }
+
+private:
+    QString fullText;
+    Qt::TextElideMode elideMode = Qt::ElideNone;
+
+    void updateDisplayedText() {
+        QString displayed = fullText;
+        if (elideMode != Qt::ElideNone && !wordWrap() && width() > 0) {
+            displayed = fontMetrics().elidedText(fullText, elideMode, width());
+        }
+        if (text() != displayed) {
+            QLabel::setText(displayed);
+        }
+    }
+};
+
+void collectLabels(QWidget *widget, QList<QLabel *> &labels) {
+    if (widget == nullptr) {
+        return;
+    }
+    if (QLabel *label = qobject_cast<QLabel *>(widget)) {
+        labels.append(label);
+        return;
+    }
+    const auto children = widget->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+    for (QWidget *child : children) {
+        collectLabels(child, labels);
+    }
+}
+
+QList<QLabel *> labelsInSubtree(QWidget *widget) {
+    QList<QLabel *> labels;
+    collectLabels(widget, labels);
+    return labels;
+}
+
+Qt::TextElideMode currentElideMode(QLabel *label) {
+    if (label == nullptr) {
+        return Qt::ElideNone;
+    }
+    if (QuillQtLabel *quillLabel = dynamic_cast<QuillQtLabel *>(label)) {
+        return quillLabel->quillElideMode();
+    }
+    return static_cast<Qt::TextElideMode>(
+        label->property("quillElideMode").toInt()
+    );
+}
+
+void setElideMode(QLabel *label, Qt::TextElideMode mode) {
+    if (label == nullptr) {
+        return;
+    }
+    label->setProperty("quillElideMode", static_cast<int>(mode));
+    if (QuillQtLabel *quillLabel = dynamic_cast<QuillQtLabel *>(label)) {
+        quillLabel->setQuillElideMode(mode);
+    }
+}
+
+int decimalsForStep(double step) {
+    if (!std::isfinite(step) || step <= 0.0) {
+        return 2;
+    }
+    if (std::fabs(step - std::round(step)) < 0.0000001) {
+        return 0;
+    }
+    if (std::fabs((step * 10.0) - std::round(step * 10.0)) < 0.0000001) {
+        return 1;
+    }
+    if (std::fabs((step * 100.0) - std::round(step * 100.0)) < 0.0000001) {
+        return 2;
+    }
+    return 3;
+}
+
+class QuillQtHoverState final {
+public:
+    QuillQtHoverState(
+        quill_qt_bridge_hover_callback callback,
+        void *userData,
+        quill_qt_bridge_click_callback destroy
+    )
+        : callback_(callback),
+          userData_(userData),
+          destroy_(destroy)
+    {
+    }
+
+    ~QuillQtHoverState() {
+        if (destroy_ != nullptr && userData_ != nullptr) {
+            destroy_(userData_);
+        }
+    }
+
+    void update(bool hovered) {
+        if (hovered_ == hovered) {
+            return;
+        }
+        hovered_ = hovered;
+        if (callback_ != nullptr) {
+            callback_(hovered ? 1 : 0, userData_);
+        }
+    }
+
+private:
+    quill_qt_bridge_hover_callback callback_;
+    void *userData_;
+    quill_qt_bridge_click_callback destroy_;
+    bool hovered_ = false;
+};
+
+class QuillQtHoverFilter final : public QObject {
+public:
+    QuillQtHoverFilter(
+        std::shared_ptr<QuillQtHoverState> state,
+        QObject *parent
+    )
+        : QObject(parent),
+          state_(std::move(state))
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        switch (event->type()) {
+        case QEvent::Enter:
+            state_->update(true);
+            break;
+        case QEvent::Leave:
+            state_->update(false);
+            break;
+        default:
+            break;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::shared_ptr<QuillQtHoverState> state_;
+};
+
+class QuillQtFocusState final {
+public:
+    QuillQtFocusState(
+        quill_qt_bridge_focus_callback callback,
+        void *userData,
+        quill_qt_bridge_click_callback destroy
+    )
+        : callback_(callback),
+          userData_(userData),
+          destroy_(destroy)
+    {
+    }
+
+    ~QuillQtFocusState() {
+        if (destroy_ != nullptr && userData_ != nullptr) {
+            destroy_(userData_);
+        }
+    }
+
+    void update(bool focused) {
+        if (focused_ == focused) {
+            return;
+        }
+        focused_ = focused;
+        if (callback_ != nullptr) {
+            callback_(focused ? 1 : 0, userData_);
+        }
+    }
+
+private:
+    quill_qt_bridge_focus_callback callback_;
+    void *userData_;
+    quill_qt_bridge_click_callback destroy_;
+    bool focused_ = false;
+};
+
+class QuillQtFocusFilter final : public QObject {
+public:
+    QuillQtFocusFilter(
+        std::shared_ptr<QuillQtFocusState> state,
+        QObject *parent
+    )
+        : QObject(parent),
+          state_(std::move(state))
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        switch (event->type()) {
+        case QEvent::FocusIn:
+            state_->update(true);
+            break;
+        case QEvent::FocusOut:
+            state_->update(false);
+            break;
+        default:
+            break;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::shared_ptr<QuillQtFocusState> state_;
+};
+
+class QuillQtKeyPressState final {
+public:
+    QuillQtKeyPressState(
+        quill_qt_bridge_key_callback callback,
+        void *userData,
+        quill_qt_bridge_click_callback destroy
+    )
+        : callback_(callback),
+          userData_(userData),
+          destroy_(destroy)
+    {
+    }
+
+    ~QuillQtKeyPressState() {
+        if (destroy_ != nullptr && userData_ != nullptr) {
+            destroy_(userData_);
+        }
+    }
+
+    bool handle(int key) {
+        if (callback_ == nullptr || key == 0) {
+            return false;
+        }
+        return callback_(key, userData_) != 0;
+    }
+
+private:
+    quill_qt_bridge_key_callback callback_;
+    void *userData_;
+    quill_qt_bridge_click_callback destroy_;
+};
+
+class QuillQtShortcutState final {
+public:
+    QuillQtShortcutState(
+        quill_qt_bridge_shortcut_callback callback,
+        void *userData,
+        quill_qt_bridge_click_callback destroy
+    )
+        : callback_(callback),
+          userData_(userData),
+          destroy_(destroy)
+    {
+    }
+
+    ~QuillQtShortcutState() {
+        if (destroy_ != nullptr && userData_ != nullptr) {
+            destroy_(userData_);
+        }
+    }
+
+    bool handle(int key, int modifiers) {
+        if (callback_ == nullptr || key == 0) {
+            return false;
+        }
+        return callback_(key, modifiers, userData_) != 0;
+    }
+
+private:
+    quill_qt_bridge_shortcut_callback callback_;
+    void *userData_;
+    quill_qt_bridge_click_callback destroy_;
+};
+
+int quillQtKeyEquivalent(QKeyEvent *event) {
+    if (event == nullptr) {
+        return 0;
+    }
+
+    switch (event->key()) {
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        return '\r';
+    case Qt::Key_Escape:
+        return 0x1B;
+    case Qt::Key_Backspace:
+        return 0x7F;
+    case Qt::Key_Delete:
+        return 0xF728;
+    case Qt::Key_Tab:
+    case Qt::Key_Backtab:
+        return '\t';
+    case Qt::Key_Up:
+        return 0xF700;
+    case Qt::Key_Down:
+        return 0xF701;
+    case Qt::Key_Left:
+        return 0xF702;
+    case Qt::Key_Right:
+        return 0xF703;
+    case Qt::Key_Space:
+        return ' ';
+    default:
+        break;
+    }
+
+    const QString text = event->text();
+    if (text.isEmpty()) {
+        return 0;
+    }
+    const uint scalar = text.at(0).unicode();
+    return scalar == 0 ? 0 : static_cast<int>(scalar);
+}
+
+int quillQtEventModifiers(QKeyEvent *event) {
+    if (event == nullptr) {
+        return 0;
+    }
+
+    const Qt::KeyboardModifiers qtModifiers = event->modifiers();
+    int modifiers = 0;
+    // SwiftOpenUI EventModifiers raw bits.
+    constexpr int shift = 1 << 1;
+    constexpr int option = 1 << 3;
+    constexpr int command = 1 << 4;
+    constexpr int numericPad = 1 << 5;
+
+    if (qtModifiers & Qt::ShiftModifier) {
+        modifiers |= shift;
+    }
+    if (qtModifiers & Qt::AltModifier) {
+        modifiers |= option;
+    }
+    // Match the GTK backend and desktop convention: app-authored command
+    // shortcuts are activated by Control on Linux. Meta is accepted as command
+    // too for keyboards/window managers that surface it separately.
+    if ((qtModifiers & Qt::ControlModifier) || (qtModifiers & Qt::MetaModifier)) {
+        modifiers |= command;
+    }
+    if (qtModifiers & Qt::KeypadModifier) {
+        modifiers |= numericPad;
+    }
+    return modifiers;
+}
+
+class QuillQtKeyPressFilter final : public QObject {
+public:
+    QuillQtKeyPressFilter(
+        std::shared_ptr<QuillQtKeyPressState> state,
+        QObject *parent
+    )
+        : QObject(parent),
+          state_(std::move(state))
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() != QEvent::KeyPress) {
+            return QObject::eventFilter(watched, event);
+        }
+
+        QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
+        if (state_->handle(quillQtKeyEquivalent(keyEvent))) {
+            return true;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::shared_ptr<QuillQtKeyPressState> state_;
+};
+
+class QuillQtShortcutFilter final : public QObject {
+public:
+    QuillQtShortcutFilter(
+        QWidget *window,
+        std::shared_ptr<QuillQtShortcutState> state,
+        QObject *parent
+    )
+        : QObject(parent),
+          window_(window),
+          state_(std::move(state))
+    {
+    }
+
+    ~QuillQtShortcutFilter() override {
+        if (qApp != nullptr) {
+            qApp->removeEventFilter(this);
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() != QEvent::KeyPress) {
+            return QObject::eventFilter(watched, event);
+        }
+
+        QWidget *target = qobject_cast<QWidget *>(watched);
+        if (!widgetContains(window_, target)) {
+            return QObject::eventFilter(watched, event);
+        }
+
+        QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
+        if (state_->handle(
+                quillQtKeyEquivalent(keyEvent),
+                quillQtEventModifiers(keyEvent)
+            )) {
+            return true;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QWidget *window_;
+    std::shared_ptr<QuillQtShortcutState> state_;
+};
+
+void installHoverFilterRecursive(
+    QWidget *target,
+    const std::shared_ptr<QuillQtHoverState> &state
+) {
+    if (target == nullptr) {
+        return;
+    }
+
+    target->setAttribute(Qt::WA_Hover, true);
+    target->setMouseTracking(true);
+    target->installEventFilter(new QuillQtHoverFilter(state, target));
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        installHoverFilterRecursive(child, state);
+    }
+}
+
+void installFocusFilterRecursive(
+    QWidget *target,
+    const std::shared_ptr<QuillQtFocusState> &state
+) {
+    if (target == nullptr) {
+        return;
+    }
+
+    target->installEventFilter(new QuillQtFocusFilter(state, target));
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        installFocusFilterRecursive(child, state);
+    }
+}
+
+void installKeyPressFilterRecursive(
+    QWidget *target,
+    const std::shared_ptr<QuillQtKeyPressState> &state
+) {
+    if (target == nullptr) {
+        return;
+    }
+
+    target->installEventFilter(new QuillQtKeyPressFilter(state, target));
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        installKeyPressFilterRecursive(child, state);
+    }
+}
+
+bool widgetContains(QWidget *root, QWidget *candidate) {
+    if (root == nullptr || candidate == nullptr) {
+        return false;
+    }
+    for (QWidget *cursor = candidate; cursor != nullptr; cursor = cursor->parentWidget()) {
+        if (cursor == root) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QWidget *firstFocusableWidget(QWidget *target) {
+    if (target == nullptr || !target->isEnabled()) {
+        return nullptr;
+    }
+    if (target->focusPolicy() != Qt::NoFocus) {
+        return target;
+    }
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        if (QWidget *focusable = firstFocusableWidget(child)) {
+            return focusable;
+        }
+    }
+    return nullptr;
+}
 
 // Stderr breadcrumb for the generic-backend smoke. The runtime crash this fix
 // addresses (a dangling QApplication argc reference) produced a bare
@@ -443,11 +985,339 @@ void quill_qt_bridge_widget_set_fixed_size(
 // --- Leaf widgets ----------------------------------------------------------
 
 QuillQtWidgetHandle quill_qt_bridge_label_create(const char *text) {
-    QLabel *label = new QLabel(utf8(text));
+    QLabel *label = new QuillQtLabel(utf8(text));
     // SwiftUI Text reports its intrinsic single-line size to the layout
     // engine; leave word-wrap off so sizeHint() is the natural text size.
     label->setWordWrap(false);
     return reinterpret_cast<QuillQtWidgetHandle>(label);
+}
+
+void quill_qt_bridge_widget_apply_line_limit_to_labels(
+    QuillQtWidgetHandle widget,
+    int line_limit
+) {
+    for (QLabel *label : labelsInSubtree(asWidget(widget))) {
+        if (line_limit < 0) {
+            label->setWordWrap(true);
+            label->setMaximumHeight(QWIDGETSIZE_MAX);
+            setElideMode(label, Qt::ElideNone);
+            continue;
+        }
+
+        const int effectiveLimit = std::max(1, line_limit);
+        label->setWordWrap(effectiveLimit != 1);
+        const int lineHeight = std::max(1, label->fontMetrics().lineSpacing());
+        label->setMaximumHeight(lineHeight * effectiveLimit);
+        if (currentElideMode(label) == Qt::ElideNone) {
+            setElideMode(label, Qt::ElideRight);
+        }
+    }
+}
+
+void quill_qt_bridge_widget_apply_truncation_mode_to_labels(
+    QuillQtWidgetHandle widget,
+    int mode
+) {
+    Qt::TextElideMode qtMode = Qt::ElideRight;
+    switch (mode) {
+    case 0:
+        qtMode = Qt::ElideLeft;
+        break;
+    case 2:
+        qtMode = Qt::ElideMiddle;
+        break;
+    default:
+        qtMode = Qt::ElideRight;
+        break;
+    }
+
+    for (QLabel *label : labelsInSubtree(asWidget(widget))) {
+        setElideMode(label, qtMode);
+    }
+}
+
+void quill_qt_widget_set_text_selectable_recursive(
+    QuillQtWidgetHandle widget,
+    int selectable
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        return;
+    }
+
+    if (QLabel *label = qobject_cast<QLabel *>(target)) {
+        label->setTextInteractionFlags(
+            selectable != 0
+                ? (Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard)
+                : Qt::NoTextInteraction
+        );
+    }
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        quill_qt_widget_set_text_selectable_recursive(
+            reinterpret_cast<QuillQtWidgetHandle>(child),
+            selectable
+        );
+    }
+}
+
+void quill_qt_widget_install_hover_recursive(
+    QuillQtWidgetHandle widget,
+    quill_qt_bridge_hover_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    installHoverFilterRecursive(
+        target,
+        std::make_shared<QuillQtHoverState>(callback, user_data, destroy)
+    );
+}
+
+void quill_qt_widget_install_focus_recursive(
+    QuillQtWidgetHandle widget,
+    quill_qt_bridge_focus_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    installFocusFilterRecursive(
+        target,
+        std::make_shared<QuillQtFocusState>(callback, user_data, destroy)
+    );
+}
+
+void quill_qt_widget_install_key_press_recursive(
+    QuillQtWidgetHandle widget,
+    quill_qt_bridge_key_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    installKeyPressFilterRecursive(
+        target,
+        std::make_shared<QuillQtKeyPressState>(callback, user_data, destroy)
+    );
+}
+
+void quill_qt_widget_install_shortcut_dispatcher(
+    QuillQtWidgetHandle window,
+    quill_qt_bridge_shortcut_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QWidget *target = asWidget(window);
+    if (target == nullptr || qApp == nullptr) {
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    QuillQtShortcutFilter *filter = new QuillQtShortcutFilter(
+        target,
+        std::make_shared<QuillQtShortcutState>(callback, user_data, destroy),
+        target
+    );
+    qApp->installEventFilter(filter);
+}
+
+void quill_qt_widget_connect_destroyed(
+    QuillQtWidgetHandle widget,
+    quill_qt_bridge_click_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        if (callback != nullptr && user_data != nullptr) {
+            callback(user_data);
+        }
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    QObject::connect(target, &QObject::destroyed, target, [callback, destroy, user_data]() {
+        if (callback != nullptr) {
+            callback(user_data);
+        }
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+    });
+}
+
+void quill_qt_widget_request_focus_recursive(QuillQtWidgetHandle widget) {
+    QWidget *target = asWidget(widget);
+    QWidget *focusable = firstFocusableWidget(target);
+    if (focusable == nullptr) {
+        return;
+    }
+    if (QWidget *window = focusable->window()) {
+        window->activateWindow();
+        window->raise();
+    }
+    focusable->setFocus(Qt::OtherFocusReason);
+}
+
+void quill_qt_widget_clear_focus_recursive(QuillQtWidgetHandle widget) {
+    QWidget *target = asWidget(widget);
+    QWidget *focused = QApplication::focusWidget();
+    if (!widgetContains(target, focused)) {
+        return;
+    }
+    focused->clearFocus();
+}
+
+void quill_qt_widget_set_allows_hit_testing_recursive(
+    QuillQtWidgetHandle widget,
+    int enabled
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        return;
+    }
+
+    if (enabled == 0) {
+        target->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        target->setFocusPolicy(Qt::NoFocus);
+    } else {
+        target->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    }
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        quill_qt_widget_set_allows_hit_testing_recursive(
+            reinterpret_cast<QuillQtWidgetHandle>(child),
+            enabled
+        );
+    }
+}
+
+void quill_qt_widget_set_enabled_recursive(
+    QuillQtWidgetHandle widget,
+    int enabled
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        return;
+    }
+
+    target->setEnabled(enabled != 0);
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        quill_qt_widget_set_enabled_recursive(
+            reinterpret_cast<QuillQtWidgetHandle>(child),
+            enabled
+        );
+    }
+}
+
+void quill_qt_widget_set_tooltip_recursive(
+    QuillQtWidgetHandle widget,
+    const char *text
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        return;
+    }
+
+    const QString tooltip = utf8(text);
+    target->setToolTip(tooltip);
+    target->setAccessibleDescription(tooltip);
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        quill_qt_widget_set_tooltip_recursive(
+            reinterpret_cast<QuillQtWidgetHandle>(child),
+            text
+        );
+    }
+}
+
+void quill_qt_widget_set_accessible_name_recursive(
+    QuillQtWidgetHandle widget,
+    const char *text
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        return;
+    }
+
+    const QString name = utf8(text);
+    target->setAccessibleName(name);
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        quill_qt_widget_set_accessible_name_recursive(
+            reinterpret_cast<QuillQtWidgetHandle>(child),
+            text
+        );
+    }
+}
+
+void quill_qt_widget_set_accessible_description_recursive(
+    QuillQtWidgetHandle widget,
+    const char *text
+) {
+    QWidget *target = asWidget(widget);
+    if (target == nullptr) {
+        return;
+    }
+
+    const QString description = utf8(text);
+    target->setAccessibleDescription(description);
+
+    const QList<QWidget *> children = target->findChildren<QWidget *>(
+        QString(),
+        Qt::FindDirectChildrenOnly
+    );
+    for (QWidget *child : children) {
+        quill_qt_widget_set_accessible_description_recursive(
+            reinterpret_cast<QuillQtWidgetHandle>(child),
+            text
+        );
+    }
 }
 
 void quill_qt_bridge_material_symbols_register_font(const char *font_path) {
@@ -521,6 +1391,38 @@ void quill_qt_divider_set_orientation(
     }
 
     frame->setOrientation(vertical != 0 ? Qt::Vertical : Qt::Horizontal);
+}
+
+QuillQtWidgetHandle quill_qt_make_progress_bar(void) {
+    QProgressBar *bar = new QProgressBar();
+    bar->setTextVisible(false);
+    bar->setMinimumWidth(96);
+    return reinterpret_cast<QuillQtWidgetHandle>(bar);
+}
+
+void quill_qt_progress_bar_set_fraction(
+    QuillQtWidgetHandle progress_bar,
+    double fraction
+) {
+    QProgressBar *bar = qobject_cast<QProgressBar *>(asWidget(progress_bar));
+    if (bar == nullptr) {
+        return;
+    }
+
+    const double finiteFraction = std::isfinite(fraction) ? fraction : 0.0;
+    const double clamped = std::max(0.0, std::min(1.0, finiteFraction));
+    bar->setRange(0, 1000);
+    bar->setValue(static_cast<int>(std::round(clamped * 1000.0)));
+}
+
+void quill_qt_progress_bar_set_indeterminate(QuillQtWidgetHandle progress_bar) {
+    QProgressBar *bar = qobject_cast<QProgressBar *>(asWidget(progress_bar));
+    if (bar == nullptr) {
+        return;
+    }
+
+    bar->setRange(0, 0);
+    bar->setValue(0);
 }
 
 QuillQtWidgetHandle quill_qt_bridge_button_create(
@@ -672,6 +1574,33 @@ void quill_qt_line_edit_connect_text_changed(
     }
 }
 
+void quill_qt_line_edit_connect_return_pressed(
+    QuillQtWidgetHandle line_edit,
+    quill_qt_bridge_click_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QLineEdit *lineEdit = qobject_cast<QLineEdit *>(asWidget(line_edit));
+    if (lineEdit == nullptr) {
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    if (callback != nullptr) {
+        QObject::connect(lineEdit, &QLineEdit::returnPressed, lineEdit, [callback, user_data]() {
+            callback(user_data);
+        });
+    }
+
+    if (destroy != nullptr) {
+        QObject::connect(lineEdit, &QObject::destroyed, lineEdit, [destroy, user_data]() {
+            destroy(user_data);
+        });
+    }
+}
+
 QuillQtWidgetHandle quill_qt_make_combo_box(void) {
     QComboBox *comboBox = new QComboBox();
     return reinterpret_cast<QuillQtWidgetHandle>(comboBox);
@@ -726,6 +1655,119 @@ void quill_qt_combo_box_connect_current_index_changed(
 
     if (destroy != nullptr) {
         QObject::connect(comboBox, &QObject::destroyed, comboBox, [destroy, user_data]() {
+            destroy(user_data);
+        });
+    }
+}
+
+QuillQtWidgetHandle quill_qt_make_double_spin_box(
+    double lower_bound,
+    double upper_bound,
+    double step
+) {
+    QDoubleSpinBox *spinBox = new QDoubleSpinBox();
+    spinBox->setRange(lower_bound, upper_bound);
+    spinBox->setSingleStep(step > 0.0 ? step : 1.0);
+    spinBox->setDecimals(decimalsForStep(step));
+    spinBox->setKeyboardTracking(false);
+    return reinterpret_cast<QuillQtWidgetHandle>(spinBox);
+}
+
+void quill_qt_double_spin_box_set_value(
+    QuillQtWidgetHandle spin_box,
+    double value
+) {
+    QDoubleSpinBox *spinBox = qobject_cast<QDoubleSpinBox *>(asWidget(spin_box));
+    if (spinBox == nullptr) {
+        return;
+    }
+    if (std::fabs(spinBox->value() - value) > 0.0000001) {
+        spinBox->setValue(value);
+    }
+}
+
+void quill_qt_double_spin_box_connect_value_changed(
+    QuillQtWidgetHandle spin_box,
+    quill_qt_bridge_double_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QDoubleSpinBox *spinBox = qobject_cast<QDoubleSpinBox *>(asWidget(spin_box));
+    if (spinBox == nullptr) {
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    if (callback != nullptr) {
+        QObject::connect(
+            spinBox,
+            &QDoubleSpinBox::valueChanged,
+            spinBox,
+            [callback, user_data](double value) {
+                callback(value, user_data);
+            }
+        );
+    }
+
+    if (destroy != nullptr) {
+        QObject::connect(spinBox, &QObject::destroyed, spinBox, [destroy, user_data]() {
+            destroy(user_data);
+        });
+    }
+}
+
+QuillQtWidgetHandle quill_qt_make_calendar_widget(void) {
+    QCalendarWidget *calendar = new QCalendarWidget();
+    calendar->setGridVisible(false);
+    return reinterpret_cast<QuillQtWidgetHandle>(calendar);
+}
+
+void quill_qt_calendar_select_ymd(
+    QuillQtWidgetHandle calendar,
+    int year,
+    int month,
+    int day
+) {
+    QCalendarWidget *calendarWidget = qobject_cast<QCalendarWidget *>(asWidget(calendar));
+    if (calendarWidget == nullptr) {
+        return;
+    }
+    const QDate date(year, month, day);
+    if (date.isValid() && calendarWidget->selectedDate() != date) {
+        calendarWidget->setSelectedDate(date);
+    }
+}
+
+void quill_qt_calendar_connect_selection_changed(
+    QuillQtWidgetHandle calendar,
+    quill_qt_bridge_date_callback callback,
+    void *user_data,
+    quill_qt_bridge_click_callback destroy
+) {
+    QCalendarWidget *calendarWidget = qobject_cast<QCalendarWidget *>(asWidget(calendar));
+    if (calendarWidget == nullptr) {
+        if (destroy != nullptr && user_data != nullptr) {
+            destroy(user_data);
+        }
+        return;
+    }
+
+    if (callback != nullptr) {
+        QObject::connect(
+            calendarWidget,
+            &QCalendarWidget::selectionChanged,
+            calendarWidget,
+            [calendarWidget, callback, user_data]() {
+                const QDate date = calendarWidget->selectedDate();
+                callback(date.year(), date.month(), date.day(), user_data);
+            }
+        );
+    }
+
+    if (destroy != nullptr) {
+        QObject::connect(calendarWidget, &QObject::destroyed, calendarWidget, [destroy, user_data]() {
             destroy(user_data);
         });
     }

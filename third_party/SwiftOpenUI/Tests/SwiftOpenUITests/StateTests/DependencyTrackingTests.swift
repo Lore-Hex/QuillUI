@@ -12,6 +12,17 @@ private class MockViewHost: AnyViewHost, DependencyTrackingHost {
     func suppressNextFocusRestore() {}
 }
 
+private final class TrackingCounter: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published var count = 0
+}
+
+private final class TrackingObserverCounter: SwiftOpenUI.ObservableObject {
+    var count = 0 {
+        didSet { didSetCount += 1 }
+    }
+    var didSetCount = 0
+}
+
 final class DependencyTrackingTests: XCTestCase {
 
     // MARK: - Tracking context
@@ -35,6 +46,14 @@ final class DependencyTrackingTests: XCTestCase {
     func testNoTrackingReturnsNil() {
         let tracking = endDependencyTracking()
         XCTAssertNil(tracking)
+    }
+
+    func testTrackingRemembersCurrentHost() {
+        let host = MockViewHost()
+        beginDependencyTracking(host: host)
+        XCTAssertTrue(currentDependencyTrackingHost() === host)
+        _ = endDependencyTracking()
+        XCTAssertNil(currentDependencyTrackingHost())
     }
 
     // MARK: - isDependency
@@ -63,13 +82,88 @@ final class DependencyTrackingTests: XCTestCase {
         XCTAssertTrue(tracking!.readSet.contains(ObjectIdentifier(storage)))
     }
 
-    func testPublishedStorageRecordsDependency() {
-        let storage = PublishedStorage("hello")
+    func testObservedObjectStorageRecordsDependency() {
+        let storage = ObservedObjectStorage(TrackingCounter())
         beginDependencyTracking()
-        _ = storage.value
+        _ = storage.access()
         let tracking = endDependencyTracking()
         XCTAssertNotNil(tracking)
         XCTAssertTrue(tracking!.readSet.contains(ObjectIdentifier(storage)))
+    }
+
+    func testEnvironmentObservableObjectReadSchedulesHostOnPublishedChange() {
+        let host = MockViewHost()
+        let model = TrackingCounter()
+        var env = EnvironmentValues()
+        env.setObject(model)
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(nil) }
+
+        beginEnvironmentReadTracking()
+        beginDependencyTracking(host: host)
+        let reader = Environment(TrackingCounter.self)
+        XCTAssertTrue(reader.wrappedValue === model)
+        let tracking = endDependencyTracking()
+        _ = endEnvironmentReadTracking()
+
+        XCTAssertNotNil(tracking)
+        XCTAssertFalse(tracking!.snapshots.isEmpty)
+        host.lastInputSnapshot = tracking!.snapshots
+
+        host.rebuildCount = 0
+        model.count = 1
+
+        XCTAssertEqual(host.rebuildCount, 1)
+        XCTAssertFalse(inputsUnchanged(snapshot: host.lastInputSnapshot ?? []))
+    }
+
+    func testBindableEnvironmentObjectMutationSchedulesHostWhenObjectDoesNotPublish() {
+        let host = MockViewHost()
+        let model = TrackingObserverCounter()
+        var env = EnvironmentValues()
+        env.setObject(model)
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(nil) }
+
+        beginEnvironmentReadTracking()
+        beginDependencyTracking(host: host)
+        let reader = Environment(TrackingObserverCounter.self)
+        XCTAssertTrue(reader.wrappedValue === model)
+        let tracking = endDependencyTracking()
+        _ = endEnvironmentReadTracking()
+        host.lastInputSnapshot = tracking?.snapshots
+
+        host.rebuildCount = 0
+        Bindable(wrappedValue: reader.wrappedValue).count.wrappedValue = 1
+
+        XCTAssertEqual(model.count, 1)
+        XCTAssertEqual(model.didSetCount, 1)
+        XCTAssertEqual(host.rebuildCount, 1)
+        XCTAssertFalse(inputsUnchanged(snapshot: host.lastInputSnapshot ?? []))
+    }
+
+    func testBindableEnvironmentObjectMutationDoesNotDoubleScheduleWhenObjectPublishes() {
+        let host = MockViewHost()
+        let model = TrackingCounter()
+        var env = EnvironmentValues()
+        env.setObject(model)
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(nil) }
+
+        beginEnvironmentReadTracking()
+        beginDependencyTracking(host: host)
+        let reader = Environment(TrackingCounter.self)
+        XCTAssertTrue(reader.wrappedValue === model)
+        let tracking = endDependencyTracking()
+        _ = endEnvironmentReadTracking()
+        host.lastInputSnapshot = tracking?.snapshots
+
+        host.rebuildCount = 0
+        Bindable(wrappedValue: reader.wrappedValue).count.wrappedValue = 1
+
+        XCTAssertEqual(model.count, 1)
+        XCTAssertEqual(host.rebuildCount, 1)
+        XCTAssertFalse(inputsUnchanged(snapshot: host.lastInputSnapshot ?? []))
     }
 
     // MARK: - @State always rebuilds (no gating)
@@ -88,64 +182,42 @@ final class DependencyTrackingTests: XCTestCase {
         XCTAssertEqual(host.rebuildCount, 1, "@State must always rebuild — may pass value via Binding")
     }
 
-    // MARK: - @Published gating
+    // MARK: - ObservableObject input gating
 
-    func testPublishedSkipsRebuildForUnreadStorage() {
+    func testObservedObjectInputsRemainUnchangedForUnreadStorageMutation() {
         let host = MockViewHost()
-        let readPublished = PublishedStorage("read")
-        let unreadPublished = PublishedStorage("unread")
-
-        readPublished.setObserver(token: ObjectIdentifier(host)) { [weak host] in
-            guard let host = host else { return }
-            if let trackingHost = host as? DependencyTrackingHost,
-               let readSet = trackingHost.lastReadSet,
-               !isDependency(readPublished, in: readSet) {
-                return
-            }
-            host.scheduleRebuild()
-        }
-        unreadPublished.setObserver(token: ObjectIdentifier(host)) { [weak host] in
-            guard let host = host else { return }
-            if let trackingHost = host as? DependencyTrackingHost,
-               let readSet = trackingHost.lastReadSet,
-               !isDependency(unreadPublished, in: readSet) {
-                return
-            }
-            host.scheduleRebuild()
-        }
+        let readObject = ObservedObjectStorage(TrackingCounter())
+        let unreadObject = ObservedObjectStorage(TrackingCounter())
+        readObject.host = host
+        unreadObject.host = host
 
         beginDependencyTracking()
-        _ = readPublished.value
+        _ = readObject.access()
         let tracking = endDependencyTracking()
         host.lastReadSet = tracking?.readSet
+        host.lastInputSnapshot = tracking?.snapshots
 
         host.rebuildCount = 0
-        unreadPublished.setValue("changed")
-        XCTAssertEqual(host.rebuildCount, 0, "Should skip rebuild for unread @Published")
+        unreadObject.object.count = 1
+
+        XCTAssertTrue(inputsUnchanged(snapshot: host.lastInputSnapshot ?? []))
     }
 
-    func testPublishedRebuildsForReadStorage() {
+    func testObservedObjectInputsChangeForReadStorageMutation() {
         let host = MockViewHost()
-        let readPublished = PublishedStorage("read")
-
-        readPublished.setObserver(token: ObjectIdentifier(host)) { [weak host] in
-            guard let host = host else { return }
-            if let trackingHost = host as? DependencyTrackingHost,
-               let readSet = trackingHost.lastReadSet,
-               !isDependency(readPublished, in: readSet) {
-                return
-            }
-            host.scheduleRebuild()
-        }
+        let readObject = ObservedObjectStorage(TrackingCounter())
+        readObject.host = host
 
         beginDependencyTracking()
-        _ = readPublished.value
+        _ = readObject.access()
         let tracking = endDependencyTracking()
         host.lastReadSet = tracking?.readSet
+        host.lastInputSnapshot = tracking?.snapshots
 
         host.rebuildCount = 0
-        readPublished.setValue("changed")
-        XCTAssertEqual(host.rebuildCount, 1, "Should rebuild for read @Published")
+        readObject.object.count = 1
+
+        XCTAssertFalse(inputsUnchanged(snapshot: host.lastInputSnapshot ?? []))
     }
 
     // MARK: - Nested tracking (stack-based)

@@ -7,6 +7,9 @@ import QuartzCore
 @_exported import CoreVideo
 
 #if os(Linux)
+public let AVAssetExportPreset1280x720 = "AVAssetExportPreset1280x720"
+public let AVAssetExportPreset1920x1080 = "AVAssetExportPreset1920x1080"
+
 public protocol AVSpeechSynthesizerDelegate: AnyObject {
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance)
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance)
@@ -118,7 +121,18 @@ public final class AVSpeechSynthesisVoice: @unchecked Sendable {
 
 public final class AVAudioSession: @unchecked Sendable {
     public enum Category: Int, Sendable { case ambient, soloAmbient, playback, record, playAndRecord, multiRoute }
-    public enum Mode: Int, Sendable { case videoChat, videoRecording, measurement, moviePlayback, spokenAudio }
+    public enum Mode: Int, Sendable {
+        case videoChat = 0
+        case videoRecording = 1
+        case measurement = 2
+        case moviePlayback = 3
+        case spokenAudio = 4
+        case `default` = 5
+        case voiceChat = 6
+    }
+    public enum RecordPermission: Int, Sendable { case undetermined, denied, granted }
+    public enum PortOverride: Int, Sendable { case none, speaker }
+    public enum ErrorCode: Int, Sendable { case isBusy = 560030580 }
     public struct CategoryOptions: OptionSet, Sendable {
         public let rawValue: UInt
         public init(rawValue: UInt) { self.rawValue = rawValue }
@@ -126,6 +140,8 @@ public final class AVAudioSession: @unchecked Sendable {
         public static let duckOthers = CategoryOptions(rawValue: 1 << 1)
         public static let allowBluetooth = CategoryOptions(rawValue: 1 << 2)
         public static let defaultToSpeaker = CategoryOptions(rawValue: 1 << 3)
+        public static let allowBluetoothHFP = CategoryOptions(rawValue: 1 << 4)
+        public static let allowBluetoothA2DP = CategoryOptions(rawValue: 1 << 5)
     }
     public struct SetActiveOptions: OptionSet, Sendable {
         public let rawValue: UInt
@@ -135,6 +151,7 @@ public final class AVAudioSession: @unchecked Sendable {
 
     private static let shared = AVAudioSession()
     private let service: QuillAudioSessionService
+    public static let interruptionNotification = Notification.Name("AVAudioSessionInterruptionNotification")
 
     public init() {
         service = .shared
@@ -160,6 +177,21 @@ public final class AVAudioSession: @unchecked Sendable {
 
     public var isActive: Bool {
         service.isActive
+    }
+
+    public var recordPermission: RecordPermission { .granted }
+    public var outputVolume: Float { 1 }
+
+    public func requestRecordPermission(_ response: @escaping (Bool) -> Void) {
+        response(true)
+    }
+
+    public func setAllowHapticsAndSystemSoundsDuringRecording(_ allow: Bool) throws {
+        _ = allow
+    }
+
+    public func overrideOutputAudioPort(_ portOverride: PortOverride) throws {
+        _ = portOverride
     }
 
     public func setCategory(_ category: Category) throws {
@@ -191,16 +223,101 @@ public final class AVAudioSession: @unchecked Sendable {
     }
 }
 
-public final class AVPlayer: @unchecked Sendable {
-    public init() {}
-    public init(url: URL) {}
+// @MainActor to match Apple (and the SignalUI build's `-default-isolation
+// MainActor`): the upstream `LoopingVideoPlayer: AVPlayer` (LoopingVideoView.swift)
+// overrides init(url:)/init(playerItem:)/play()/replaceCurrentItem(with:) under
+// default MainActor isolation; a nonisolated base produced "different actor
+// isolation from nonisolated overridden declaration" on each override.
+// @preconcurrency on the dispatch conformance lets nonisolated callers still
+// dispatch through the (nonisolated) protocol requirement, matching the pattern
+// used for UIResponder/UIBarButtonItem in QuillUIKit.
+@MainActor open class AVPlayer: NSObject, @unchecked Sendable, @preconcurrency QuillSelectorDispatching {
+    /// Linux target-action dispatch base (no ObjC runtime); roots the override
+    /// chain for `@objc`-action AVPlayer subclasses (LoopingVideoView). Class-
+    /// body, not an extension. See QuillSelectorDispatching (QuillFoundation).
+    open func quillPerform(_ selector: Selector, with sender: Any?) {}
+
+    public enum Status: Int, Sendable { case unknown, readyToPlay, failed }
+
+    open var currentItem: AVPlayerItem?
+    open var audiovisualBackgroundPlaybackPolicy: AVPlayerAudiovisualBackgroundPlaybackPolicy = .automatic
+    open var preventsDisplaySleepDuringVideoPlayback: Bool = false
+    open var isMuted: Bool = false
+    // Inert on Linux (no external display pipeline); round-trips for the
+    // LoopingVideoPlayer that sets it during sharedInit().
+    open var allowsExternalPlayback: Bool = false
+    open var status: Status = .readyToPlay
+
+    public override init() {
+        super.init()
+    }
+
+    public init(url: URL) {
+        super.init()
+        self.currentItem = AVPlayerItem(url: url)
+    }
+
+    // Designated init (class body, not the AVPlayerPlayback extension) so
+    // LoopingVideoPlayer can override `init(playerItem:)` and call
+    // `super.init(playerItem:)` -- an extension convenience init can do neither.
+    public init(playerItem item: AVPlayerItem?) {
+        super.init()
+        self.currentItem = item
+    }
+
+    open func play() {}
+    open func pause() {}
+    open func replaceCurrentItem(with item: AVPlayerItem?) {
+        currentItem = item
+    }
+    open func seek(to time: CMTime) {
+        _ = time
+    }
+}
+
+@MainActor open class AVPlayerItem: NSObject, @unchecked Sendable {
+    public enum Status: Int, Sendable { case unknown, readyToPlay, failed }
+
+    public let url: URL?
+    open var status: Status = .readyToPlay
+
+    public init(url: URL? = nil) {
+        self.url = url
+        super.init()
+    }
+
+    // No seeks are ever pending on Linux (playback is inert); LoopingVideoPlayer
+    // cancels pending seeks on the outgoing item in replaceCurrentItem(with:).
+    open func cancelPendingSeeks() {}
+}
+
+@MainActor open class AVPlayerLayer: CALayer {
+    open var player: AVPlayer?
+    open var videoGravity: AVLayerVideoGravity = .resizeAspect
+
+    public override init() {
+        super.init()
+    }
+}
+
+public enum AVPlayerAudiovisualBackgroundPlaybackPolicy: Sendable {
+    case automatic
+    case pauses
+    case continuesIfPossible
+}
+
+public extension Notification.Name {
+    static let AVPlayerItemDidPlayToEndTime = Notification.Name("AVPlayerItemDidPlayToEndTimeNotification")
 }
 
 public final class AVCaptureDevice: @unchecked Sendable {
     public final class Format: @unchecked Sendable {
         public let formatDescription: CMFormatDescription
-        public init(formatDescription: CMFormatDescription = CMFormatDescription()) {
+        public var videoSupportedFrameRateRanges: [AVFrameRateRange]
+        public init(formatDescription: CMFormatDescription = CMFormatDescription(),
+                    videoSupportedFrameRateRanges: [AVFrameRateRange] = []) {
             self.formatDescription = formatDescription
+            self.videoSupportedFrameRateRanges = videoSupportedFrameRateRanges
         }
     }
 
@@ -209,10 +326,34 @@ public final class AVCaptureDevice: @unchecked Sendable {
         public init(rawValue: String) { self.rawValue = rawValue }
         public init(stringLiteral value: String) { self.rawValue = value }
         public static let builtInWideAngleCamera = DeviceType(rawValue: "wide")
+        public static let external = DeviceType(rawValue: "external")
+        public static let continuityCamera = DeviceType(rawValue: "continuityCamera")
+        public static let microphone = DeviceType(rawValue: "microphone")
     }
 
     public enum Position: Int, Sendable { case unspecified, back, front }
+
+    // Identity + capabilities. Inert defaults until the V4L2 backend (#515)
+    // constructs devices from /dev/video* enumeration.
+    public var uniqueID: String = ""
+    public var localizedName: String = ""
+    public var deviceType: DeviceType = .builtInWideAngleCamera
+    public var formats: [Format] = []
     public var activeFormat: Format = Format()
+    public var activeVideoMinFrameDuration: CMTime = CMTime(value: 1, timescale: 30)
+    public var activeVideoMaxFrameDuration: CMTime = CMTime(value: 1, timescale: 30)
+
+    public init() {}
+
+    public func lockForConfiguration() throws {}
+    public func unlockForConfiguration() {}
+
+    // Capture configuration recorded between lock/unlockForConfiguration
+    // (AVCaptureExtras.swift). Config-storing only -- there is no capture
+    // pipeline on Linux to consume it.
+    public var focusMode: FocusMode = .continuousAutoFocus
+    public var exposureMode: ExposureMode = .continuousAutoExposure
+    public var videoZoomFactor: CGFloat = 1.0
 
     public static func `default`(for mediaType: AVMediaType) -> AVCaptureDevice? {
         _ = mediaType
@@ -222,6 +363,52 @@ public final class AVCaptureDevice: @unchecked Sendable {
     public static func `default`(_ deviceType: DeviceType, for mediaType: AVMediaType?, position: Position) -> AVCaptureDevice? {
         _ = (deviceType, mediaType, position)
         return nil
+    }
+
+    public static func authorizationStatus(for mediaType: AVMediaType) -> AVAuthorizationStatus {
+        _ = mediaType
+        return .authorized
+    }
+
+    public static func requestAccess(for mediaType: AVMediaType,
+                                     completionHandler: @escaping (Bool) -> Void) {
+        _ = mediaType
+        completionHandler(true)
+    }
+
+    public static func requestAccess(for mediaType: AVMediaType) async -> Bool {
+        _ = mediaType
+        return true
+    }
+
+    /// Device discovery, backed on Linux by the V4L2 backend (#515):
+    /// /dev/video* nodes that report VIDEO_CAPTURE+STREAMING, with their
+    /// node path as `uniqueID` (the marker the session bridge keys on).
+    /// Empty when the CV4L2 shim isn't built or no camera is attached.
+    public final class DiscoverySession: @unchecked Sendable {
+        public let devices: [AVCaptureDevice]
+        public init(deviceTypes: [DeviceType], mediaType: AVMediaType?, position: Position) {
+            _ = (deviceTypes, mediaType, position)
+            self.devices = AVCaptureDevice.quillDiscoveredCaptureDevices()
+        }
+    }
+}
+
+public enum AVAuthorizationStatus: Int, Sendable {
+    case notDetermined = 0, restricted = 1, denied = 2, authorized = 3
+}
+
+public final class AVFrameRateRange: @unchecked Sendable {
+    public let minFrameRate: Float64
+    public let maxFrameRate: Float64
+    public let minFrameDuration: CMTime
+    public let maxFrameDuration: CMTime
+    public init(minFrameRate: Float64 = 1, maxFrameRate: Float64 = 30,
+                minFrameDuration: CMTime = CMTime(value: 1, timescale: 30), maxFrameDuration: CMTime = CMTime(value: 1, timescale: 1)) {
+        self.minFrameRate = minFrameRate
+        self.maxFrameRate = maxFrameRate
+        self.minFrameDuration = minFrameDuration
+        self.maxFrameDuration = maxFrameDuration
     }
 }
 
@@ -432,7 +619,7 @@ public protocol AVQueuedSampleBufferRendering: AnyObject {
     func stopRequestingMediaData()
 }
 
-open class AVSampleBufferDisplayLayer: CALayer, AVQueuedSampleBufferRendering {
+open class AVSampleBufferDisplayLayer: CALayer, @preconcurrency AVQueuedSampleBufferRendering {
     public var controlTimebase: CMTimebase?
     public var videoGravity: AVLayerVideoGravity = .resizeAspect
     public var preventsCapture: Bool = false
@@ -508,6 +695,12 @@ public class AVAsset: @unchecked Sendable {
     public convenience init(url: URL) { self.init() }
     public var isReadable: Bool { false }
     public var isPlayable: Bool { false }
+    /// Whether the asset can be exported (AVAssetExportSession-eligible).
+    /// Inert on Linux (no media pipeline); SignalUI's VideoEditorModel reads it
+    /// alongside isPlayable/isReadable when validating an asset.
+    public var isExportable: Bool { false }
+    /// Whether the asset contains DRM-protected content. Always false on Linux.
+    public var hasProtectedContent: Bool { false }
     public var duration: CMTime { .zero }
     public var tracks: [AVAssetTrack] { [] }
     public func tracks(withMediaType mediaType: AVMediaType) -> [AVAssetTrack] { [] }
@@ -540,6 +733,12 @@ public final class AVAssetImageGenerator: @unchecked Sendable {
     public init(asset: AVAsset) {}
     public func copyCGImage(at requestedTime: CMTime, actualTime: UnsafeMutablePointer<CMTime>?) throws -> CGImage {
         throw AVMediaUnavailableOnLinux()
+    }
+    public func generateCGImageAsynchronously(
+        for requestedTime: CMTime,
+        completionHandler handler: @escaping (CGImage?, CMTime, (any Error)?) -> Void
+    ) {
+        handler(nil, requestedTime, AVMediaUnavailableOnLinux())
     }
 }
 
@@ -580,13 +779,26 @@ public final class AVAssetExportSession: @unchecked Sendable {
     public enum Status: Int, Sendable { case unknown, waiting, exporting, completed, failed, cancelled }
     public var outputURL: URL?
     public var outputFileType: AVFileType?
+    public var timeRange: CMTimeRange = CMTimeRange(start: .zero, duration: .zero)
+    public var progress: Float = 0
     public var shouldOptimizeForNetworkUse: Bool = false
+    /// Recorded for shape fidelity; the Linux exporter never runs.
+    public var metadataItemFilter: AVMetadataItemFilter?
     public var error: Error?
     public var status: Status { .failed }
     public init?(asset: AVAsset, presetName: String) {}
     public func exportAsynchronously(completionHandler handler: @escaping () -> Void) { handler() }
     public func export(to url: URL, as fileType: AVFileType) async throws {
         throw AVMediaUnavailableOnLinux()
+    }
+
+    /// The no-argument modern async exporter: it relies on `outputURL` /
+    /// `outputFileType` being set on the session beforehand (as upstream does).
+    /// Upstream (SendableAttachment) calls `await exportSession.export()` WITHOUT
+    /// `try`, so this is non-throwing — Apple's deprecated `export()` reports via
+    /// `status`/`error`, not by throwing. No exporter exists on Linux: inert.
+    public func export() async {
+        // No-op: there is no media export pipeline on Linux.
     }
 }
 
@@ -784,9 +996,37 @@ public final class AVAudioPlayer: @unchecked Sendable {
     }
 }
 
+public final class AVAudioRecorder: @unchecked Sendable {
+    public let url: URL
+    public let settings: [String: Any]
+    public var isMeteringEnabled = false
+    public private(set) var currentTime: TimeInterval = 0
+    public private(set) var isRecording = false
+
+    public init(url: URL, settings: [String: Any]) throws {
+        self.url = url
+        self.settings = settings
+    }
+
+    @discardableResult
+    public func prepareToRecord() -> Bool { true }
+
+    @discardableResult
+    public func record() -> Bool {
+        currentTime = 0
+        isRecording = true
+        return true
+    }
+
+    public func stop() {
+        isRecording = false
+    }
+}
+
 // AVAudioRecorder/AVAssetReaderTrackOutput settings dictionary keys (String on
 // Apple). Values are placed into a `[String: Any]` so the concrete value types
 // (UInt32 / Int / Bool) don't matter.
+public let kAudioFormatMPEG4AAC: UInt32 = 0x61616320
 public let AVFormatIDKey = "AVFormatIDKey"
 public let AVSampleRateKey = "AVSampleRateKey"
 public let AVNumberOfChannelsKey = "AVNumberOfChannelsKey"

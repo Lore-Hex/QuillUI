@@ -17,6 +17,9 @@ import os
 // images round-trip below depends on for PNG -> TIFF transcoding.
 import QuillUI
 
+// @MainActor: these helpers exercise the AppKit surface, which is
+// NSResponder-rooted main-actor isolated as of #512 (Apple semantics).
+@MainActor
 enum AppleCompatibilitySmoke {
     struct AppleServiceResult {
         var pasteboardString: String?
@@ -51,6 +54,8 @@ enum AppleCompatibilitySmoke {
 
     struct AppKitImageResult {
         var sizeRoundTrip: Bool
+        var focusBitmapCreated: Bool
+        var copyDrawReplacesDestination: Bool
         var namedImagePlaceholder: Bool
         var systemImagePlaceholder: Bool
         var workspaceFileIconPlaceholder: Bool
@@ -202,6 +207,7 @@ enum AppleCompatibilitySmoke {
         var childRemovalClearsParent: Bool
         var tabbedWindowsRoundTrip: Bool
         var applicationTabIdentifierLookup: Bool
+        var applicationIconImageIsConcrete: Bool
         var sheetLifecycleRoundTrip: Bool
     }
 
@@ -252,7 +258,9 @@ enum AppleCompatibilitySmoke {
         var rejectedFirstResponderPreservesCurrent: Bool
         var clearingFirstResponderResignsCurrent: Bool
         var applicationSendEventDispatchesToFirstResponder: Bool
+        var applicationSendEventDispatchesMagnifyToFirstResponder: Bool
         var applicationCurrentEventTracksDispatch: Bool
+        var magnifyEventMasksAreAvailable: Bool
         var localEventMonitorCanRewriteEvent: Bool
         var localEventMonitorCanCancelEvent: Bool
         var globalEventMonitorObservesDispatchedEvent: Bool
@@ -286,6 +294,10 @@ enum AppleCompatibilitySmoke {
     }
 
     struct AppKitTextViewEditingResult {
+        var defaultTextSystemIsWired: Bool
+        var replacementTextStorageRewiresLayoutManager: Bool
+        var replacementLayoutManagerRewiresTextSystem: Bool
+        var replacementTextContainerRewiresLayoutManager: Bool
         var replaceUpdatesStringAndStorage: Bool
         var insertUsesSelectedRange: Bool
         var attributedInsertUsesStringContents: Bool
@@ -524,6 +536,9 @@ enum AppleCompatibilitySmoke {
         guard AXIsProcessTrustedWithOptions(nil) == false else {
             return false
         }
+        guard AXIsProcessTrusted() == false else {
+            return false
+        }
         let element = AXUIElementCreateSystemWide()
         var value: AnyObject?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute, &value) == .failure else {
@@ -644,8 +659,8 @@ enum AppleCompatibilitySmoke {
         let manager = NSFontManager.shared
         let fonts = manager.availableFonts()
         let secondFonts = manager.availableFonts()
-        let families = manager.availableFontFamilies()
-        let secondFamilies = manager.availableFontFamilies()
+        let families = manager.availableFontFamilies
+        let secondFamilies = manager.availableFontFamilies
         let helveticaMembers = manager.availableMembers(ofFontFamily: "Helvetica")
         let secondHelveticaMembers = manager.availableMembers(ofFontFamily: "Helvetica")
 
@@ -752,13 +767,43 @@ enum AppleCompatibilitySmoke {
             let image = NSImage(size: size)
             let sizeRoundTrip = image.size == size
             image.lockFocus()
-            image.draw(
-                in: NSRect(x: 0, y: 0, width: 24, height: 16),
-                from: NSRect(x: 0, y: 0, width: 12, height: 8),
-                operation: .copy,
-                fraction: 0.5
-            )
+            let focusContextActive = QuillGraphicsContextState.currentContext != nil
+            QuillGraphicsContextState.currentContext?.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+            QuillGraphicsContextState.currentContext?.fill(NSRect(x: 0, y: 0, width: 24, height: 16))
             image.unlockFocus()
+            let focusImage = image.cgImage
+            let focusBitmapCreated =
+                focusContextActive &&
+                focusImage?.width == 24 &&
+                focusImage?.height == 16 &&
+                focusImage?.quillBGRAPixels?.contains(where: { $0 != 0 }) == true
+
+            let source = NSImage(size: NSSize(width: 4, height: 4))
+            source.lockFocus()
+            QuillGraphicsContextState.currentContext?.setFillColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+            QuillGraphicsContextState.currentContext?.fill(NSRect(x: 0, y: 0, width: 4, height: 4))
+            source.unlockFocus()
+
+            let destination = NSImage(size: NSSize(width: 4, height: 4))
+            destination.lockFocus()
+            QuillGraphicsContextState.currentContext?.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+            QuillGraphicsContextState.currentContext?.fill(NSRect(x: 0, y: 0, width: 4, height: 4))
+            source.draw(
+                in: NSRect(x: 0, y: 0, width: 4, height: 4),
+                from: NSRect(x: 0, y: 0, width: 4, height: 4),
+                operation: .copy,
+                fraction: 1
+            )
+            destination.unlockFocus()
+            let copyPixel = destination.cgImage?.quillBGRAPixels?.prefix(4).map(Int.init) ?? []
+            let copyDrawReplacesDestination =
+                copyPixel.count == 4 &&
+                copyPixel[0] <= 8 &&
+                copyPixel[1] <= 8 &&
+                copyPixel[2] >= 100 &&
+                copyPixel[2] <= 160 &&
+                copyPixel[3] >= 100 &&
+                copyPixel[3] <= 160
 
             let namedImage = NSImage(named: "StatusBarIcon")
             let systemImage = NSImage(systemName: "paperplane.fill")
@@ -778,6 +823,8 @@ enum AppleCompatibilitySmoke {
 
             return (
                 sizeRoundTrip: sizeRoundTrip,
+                focusBitmapCreated: focusBitmapCreated,
+                copyDrawReplacesDestination: copyDrawReplacesDestination,
                 namedImagePlaceholder: namedImage?.size == CGSize(width: 32, height: 32),
                 systemImagePlaceholder: systemImage?.size == CGSize(width: 32, height: 32),
                 workspaceFileIconPlaceholder: workspaceFileIcon.size == CGSize(width: 32, height: 32),
@@ -791,6 +838,8 @@ enum AppleCompatibilitySmoke {
 
         return AppKitImageResult(
             sizeRoundTrip: captured.result.sizeRoundTrip,
+            focusBitmapCreated: captured.result.focusBitmapCreated,
+            copyDrawReplacesDestination: captured.result.copyDrawReplacesDestination,
             namedImagePlaceholder: captured.result.namedImagePlaceholder,
             systemImagePlaceholder: captured.result.systemImagePlaceholder,
             workspaceFileIconPlaceholder: captured.result.workspaceFileIconPlaceholder,
@@ -1069,6 +1118,11 @@ enum AppleCompatibilitySmoke {
         let applicationTabIdentifierLookup =
             tabMatches.count == 1 &&
             tabMatches.first === matchingTabWindow
+        let applicationIconImageIsConcrete =
+            app.applicationIconImage.size.width.isFinite &&
+            app.applicationIconImage.size.height.isFinite &&
+            app.applicationIconImage.size.width > 0 &&
+            app.applicationIconImage.size.height > 0
 
         let sheetParent = NSWindow()
         let sheet = NSWindow()
@@ -1096,6 +1150,7 @@ enum AppleCompatibilitySmoke {
             childRemovalClearsParent: childRemovalClearsParent,
             tabbedWindowsRoundTrip: tabbedWindowsRoundTrip,
             applicationTabIdentifierLookup: applicationTabIdentifierLookup,
+            applicationIconImageIsConcrete: applicationIconImageIsConcrete,
             sheetLifecycleRoundTrip: sheetLifecycleRoundTrip
         )
     }
@@ -1751,6 +1806,15 @@ enum AppleCompatibilitySmoke {
         let applicationSendEventDispatchesToFirstResponder =
             dispatchRecorder.events == ["keyDown"]
         let applicationCurrentEventTracksDispatch = app.currentEvent === dispatchedEvent
+        dispatchRecorder.events.removeAll()
+        app.sendEvent(makeDispatchEvent(type: .magnify))
+        let applicationSendEventDispatchesMagnifyToFirstResponder =
+            dispatchRecorder.events == ["magnify"]
+        let magnifyEventMasksAreAvailable =
+            NSEvent.EventTypeMask.magnify.contains(.magnify) &&
+            NSEvent.EventTypeMask.smartMagnify.contains(.smartMagnify) &&
+            NSEvent.EventTypeMask.any.contains(.magnify) &&
+            NSEvent.EventTypeMask.any.contains(.smartMagnify)
 
         var localEventMonitorCanRewriteEvent = false
         do {
@@ -1830,7 +1894,9 @@ enum AppleCompatibilitySmoke {
             rejectedFirstResponderPreservesCurrent: rejectedFirstResponderPreservesCurrent,
             clearingFirstResponderResignsCurrent: clearingFirstResponderResignsCurrent,
             applicationSendEventDispatchesToFirstResponder: applicationSendEventDispatchesToFirstResponder,
+            applicationSendEventDispatchesMagnifyToFirstResponder: applicationSendEventDispatchesMagnifyToFirstResponder,
             applicationCurrentEventTracksDispatch: applicationCurrentEventTracksDispatch,
+            magnifyEventMasksAreAvailable: magnifyEventMasksAreAvailable,
             localEventMonitorCanRewriteEvent: localEventMonitorCanRewriteEvent,
             localEventMonitorCanCancelEvent: localEventMonitorCanCancelEvent,
             globalEventMonitorObservesDispatchedEvent: globalEventMonitorObservesDispatchedEvent,
@@ -2010,7 +2076,48 @@ enum AppleCompatibilitySmoke {
     static func runAppKitTextViewEditingSmoke() -> AppKitTextViewEditingResult {
         let selectedRangeSentinel = Foundation.NSNotFound
 
-        let replaceView = NSTextView()
+        let customContainer = AppKit.NSTextContainer(size: NSSize(width: 320, height: 240))
+        let wiredView = AppKit.NSTextView(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 240),
+            textContainer: customContainer
+        )
+        let defaultTextSystemIsWired =
+            wiredView.textStorage?.layoutManagers.contains { $0 === wiredView.layoutManager } == true &&
+            wiredView.layoutManager?.textStorage === wiredView.textStorage &&
+            wiredView.layoutManager?.textContainers.contains { $0 === wiredView.textContainer } == true &&
+            customContainer.layoutManager === wiredView.layoutManager
+
+        let previousStorage = wiredView.textStorage
+        let replacementStorage = AppKit.NSTextStorage(string: "replacement")
+        wiredView.textStorage = replacementStorage
+        let replacementTextStorageRewiresLayoutManager =
+            replacementStorage.layoutManagers.contains { $0 === wiredView.layoutManager } &&
+            wiredView.layoutManager?.textStorage === replacementStorage &&
+            previousStorage?.layoutManagers.contains { $0 === wiredView.layoutManager } == false
+
+        let previousLayoutManager = wiredView.layoutManager
+        let replacementLayoutManager = AppKit.NSLayoutManager()
+        wiredView.layoutManager = replacementLayoutManager
+        let previousLayoutManagerDetached = previousLayoutManager.map { previous in
+            !replacementStorage.layoutManagers.contains { $0 === previous } &&
+            !previous.textContainers.contains { $0 === customContainer }
+        } ?? false
+        let replacementLayoutManagerRewiresTextSystem =
+            replacementStorage.layoutManagers.contains { $0 === replacementLayoutManager } &&
+            previousLayoutManagerDetached &&
+            replacementLayoutManager.textStorage === replacementStorage &&
+            replacementLayoutManager.textContainers.contains { $0 === customContainer } &&
+            customContainer.layoutManager === replacementLayoutManager
+
+        let previousContainer = wiredView.textContainer
+        let replacementContainer = AppKit.NSTextContainer(size: NSSize(width: 640, height: 480))
+        wiredView.textContainer = replacementContainer
+        let replacementTextContainerRewiresLayoutManager =
+            replacementContainer.layoutManager === wiredView.layoutManager &&
+            wiredView.layoutManager?.textContainers.contains { $0 === replacementContainer } == true &&
+            !(previousContainer?.layoutManager === wiredView.layoutManager)
+
+        let replaceView = AppKit.NSTextView()
         let replaceDelegate = TextViewDelegateProbe()
         replaceView.delegate = replaceDelegate
         replaceView.string = "Hello world"
@@ -2023,7 +2130,7 @@ enum AppleCompatibilitySmoke {
             replaceDelegate.changeNotifications == 1 &&
             replaceDelegate.changedTextView === replaceView
 
-        let insertView = NSTextView()
+        let insertView = AppKit.NSTextView()
         insertView.string = "Hello world"
         insertView.setSelectedRange(NSRange(location: 6, length: 5))
         insertView.insertText("Quill", replacementRange: NSRange(location: selectedRangeSentinel, length: 0))
@@ -2031,7 +2138,7 @@ enum AppleCompatibilitySmoke {
             insertView.string == "Hello Quill" &&
             insertView.selectedRange == NSRange(location: 11, length: 0)
 
-        let attributedInsertView = NSTextView()
+        let attributedInsertView = AppKit.NSTextView()
         attributedInsertView.string = "Say "
         attributedInsertView.setSelectedRange(NSRange(location: 4, length: 0))
         attributedInsertView.insertText(
@@ -2042,7 +2149,7 @@ enum AppleCompatibilitySmoke {
             attributedInsertView.string == "Say hello" &&
             attributedInsertView.selectedRange == NSRange(location: 9, length: 0)
 
-        let vetoView = NSTextView()
+        let vetoView = AppKit.NSTextView()
         let vetoDelegate = TextViewDelegateProbe()
         vetoDelegate.allowsChanges = false
         vetoView.delegate = vetoDelegate
@@ -2053,7 +2160,7 @@ enum AppleCompatibilitySmoke {
             vetoDelegate.shouldChangeRequests == 1 &&
             vetoDelegate.changeNotifications == 0
 
-        let callbackView = NSTextView()
+        let callbackView = AppKit.NSTextView()
         let callbackDelegate = TextViewDelegateProbe()
         callbackView.delegate = callbackDelegate
         callbackView.string = "abcdef"
@@ -2066,6 +2173,10 @@ enum AppleCompatibilitySmoke {
             callbackDelegate.selectionTextView === callbackView
 
         return AppKitTextViewEditingResult(
+            defaultTextSystemIsWired: defaultTextSystemIsWired,
+            replacementTextStorageRewiresLayoutManager: replacementTextStorageRewiresLayoutManager,
+            replacementLayoutManagerRewiresTextSystem: replacementLayoutManagerRewiresTextSystem,
+            replacementTextContainerRewiresLayoutManager: replacementTextContainerRewiresLayoutManager,
             replaceUpdatesStringAndStorage: replaceUpdatesStringAndStorage,
             insertUsesSelectedRange: insertUsesSelectedRange,
             attributedInsertUsesStringContents: attributedInsertUsesStringContents,
@@ -2673,6 +2784,10 @@ private final class EventRecorderResponder: NSResponder {
 
     override func scrollWheel(with event: NSEvent) {
         events.append("scrollWheel")
+    }
+
+    override func magnify(with event: NSEvent) {
+        events.append("magnify")
     }
 }
 
