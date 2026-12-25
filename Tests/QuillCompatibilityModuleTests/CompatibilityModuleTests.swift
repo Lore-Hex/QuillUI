@@ -628,6 +628,18 @@ struct CompatibilityModuleTests {
         return data
     }
 
+    @Test("Lifecycle modifiers accept SwiftUI's perform label")
+    @MainActor
+    func lifecycleModifiersAcceptThePerformLabel() {
+        var events: [String] = []
+        // Upstream apps pass a method reference, so the label has to be accepted.
+        func appeared() { events.append("appeared") }
+        func disappeared() { events.append("disappeared") }
+        Text("Media").onAppear(perform: appeared).action()
+        Text("Media").onDisappear(perform: disappeared).action()
+        #expect(events == ["appeared", "disappeared"])
+    }
+
     @Test("SwiftUI and SwiftData module aliases expose Quill APIs")
     @MainActor
     func swiftUIAndSwiftDataAliasesExposeQuillAPIs() throws {
