@@ -15,183 +15,57 @@
 #if os(Linux)
 
 @_exported import QuillFoundation
+@_exported import CoreImage
 @_exported import QuillUIKit
+@_exported import QuartzCore
+@_exported import CoreVideo
+@_exported import ImageIO
+@_exported import CoreText
+@_exported import CoreServices
 import QuillKit
 import Glibc
 
-// MARK: - UndoManager (missing from Linux Foundation)
-
-open class UndoManager: NSObject, @unchecked Sendable {
-    private struct UndoAction {
-        var targetIDs: Set<ObjectIdentifier>
-        var name: String
-        var grouped: Bool
-        var invoke: () -> Void
-    }
-
-    private var undoStack: [UndoAction] = []
-    private var redoStack: [UndoAction] = []
-    private var actionGroups: [[UndoAction]] = []
-    private var undoing = false
-    private var redoing = false
-    private var registrationEnabled = true
-
-    public override init() {
-        super.init()
-    }
-
-    public func registerUndo<T: AnyObject>(withTarget target: T, handler: @escaping (T) -> Void) {
-        guard registrationEnabled else { return }
-
-        let action = UndoAction(
-            targetIDs: [ObjectIdentifier(target)],
-            name: undoActionName,
-            grouped: false,
-            invoke: { [weak target] in
-                guard let target else { return }
-                handler(target)
-            }
-        )
-
-        if !actionGroups.isEmpty {
-            actionGroups[actionGroups.count - 1].append(action)
-        } else if undoing {
-            appendRedoAction(action)
-        } else if redoing {
-            appendUndoAction(action, clearsRedo: false)
-        } else {
-            appendUndoAction(action, clearsRedo: true)
-        }
-    }
-
-    public func beginUndoGrouping() {
-        actionGroups.append([])
-    }
-
-    public func endUndoGrouping() {
-        guard let group = actionGroups.popLast(), !group.isEmpty else { return }
-
-        let groupedAction = makeGroupedAction(from: group, name: group.last?.name ?? "")
-
-        if actionGroups.isEmpty {
-            appendUndoAction(groupedAction, clearsRedo: true)
-        } else {
-            actionGroups[actionGroups.count - 1].append(groupedAction)
-        }
-    }
-
-    public func undo() {
-        guard let action = undoStack.popLast() else { return }
-        undoing = true
-        if action.grouped {
-            actionGroups.append([])
-        }
-        action.invoke()
-        let inverseGroup = action.grouped ? actionGroups.popLast() : nil
-        undoing = false
-        if let inverseGroup, !inverseGroup.isEmpty {
-            appendRedoAction(makeGroupedAction(from: inverseGroup, name: action.name))
-        }
-        redoActionName = action.name
-    }
-
-    public func redo() {
-        guard let action = redoStack.popLast() else { return }
-        redoing = true
-        if action.grouped {
-            actionGroups.append([])
-        }
-        action.invoke()
-        let inverseGroup = action.grouped ? actionGroups.popLast() : nil
-        redoing = false
-        if let inverseGroup, !inverseGroup.isEmpty {
-            appendUndoAction(makeGroupedAction(from: inverseGroup, name: action.name), clearsRedo: false)
-        }
-        undoActionName = action.name
-    }
-
-    public func removeAllActions() {
-        undoStack.removeAll()
-        redoStack.removeAll()
-        actionGroups.removeAll()
-    }
-
-    public func removeAllActions(withTarget target: Any) {
-        guard let object = target as? AnyObject else { return }
-        let targetID = ObjectIdentifier(object)
-        undoStack.removeAll { $0.targetIDs.contains(targetID) }
-        redoStack.removeAll { $0.targetIDs.contains(targetID) }
-        actionGroups = actionGroups.map { group in
-            group.filter { !$0.targetIDs.contains(targetID) }
-        }
-    }
-
-    public var canUndo: Bool { !undoStack.isEmpty }
-    public var canRedo: Bool { !redoStack.isEmpty }
-    public var groupsByEvent: Bool = true
-    public var levelsOfUndo: Int = 0 {
-        didSet {
-            trimUndoStack()
-            trimRedoStack()
-        }
-    }
-    public var undoActionName: String = ""
-    public var redoActionName: String = ""
-    public func setActionName(_ name: String) { undoActionName = name }
-    public var isUndoing: Bool { undoing }
-    public var isRedoing: Bool { redoing }
-    public func disableUndoRegistration() { registrationEnabled = false }
-    public func enableUndoRegistration() { registrationEnabled = true }
-    public var isUndoRegistrationEnabled: Bool { registrationEnabled }
-
-    private func appendUndoAction(_ action: UndoAction, clearsRedo: Bool) {
-        undoStack.append(action)
-        trimUndoStack()
-        if clearsRedo {
-            redoStack.removeAll()
-        }
-    }
-
-    private func appendRedoAction(_ action: UndoAction) {
-        redoStack.append(action)
-        trimRedoStack()
-    }
-
-    private func makeGroupedAction(from group: [UndoAction], name: String) -> UndoAction {
-        UndoAction(
-            targetIDs: Set(group.flatMap(\.targetIDs)),
-            name: name,
-            grouped: true,
-            invoke: {
-                for action in group.reversed() {
-                    action.invoke()
-                }
-            }
-        )
-    }
-
-    private func trimUndoStack() {
-        guard levelsOfUndo > 0, undoStack.count > levelsOfUndo else { return }
-        undoStack.removeFirst(undoStack.count - levelsOfUndo)
-    }
-
-    private func trimRedoStack() {
-        guard levelsOfUndo > 0, redoStack.count > levelsOfUndo else { return }
-        redoStack.removeFirst(redoStack.count - levelsOfUndo)
-    }
-}
+// MARK: - UndoManager
+//
+// Moved DOWN to QuillFoundation
+// (Sources/QuillFoundation/UndoManagerLinuxClone.swift) so lower layers
+// (RSCore/QuillRSCoreShim, Account) can share one definition without
+// depending on AppKit. Re-exported here via the `@_exported import
+// QuillFoundation` above, so `undoManager` uses below still resolve.
 
 // MARK: - Geometry typealiases (NS variants of CG types)
 
 public typealias NSPoint = CGPoint
 public typealias NSSize = CGSize
 public typealias NSRect = CGRect
-public typealias NSEdgeInsets = (top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat)
+// NSEdgeInsets comes from Foundation on Linux (a struct with
+// init(top:left:bottom:right:)) — don't redeclare it, or it becomes ambiguous
+// with Foundation's at any use site that imports both (e.g. conformance source
+// via `import Cocoa`). The old tuple typealias only avoided this because nothing
+// referenced it ambiguously.
 public typealias NSRectPointer = UnsafeMutablePointer<NSRect>
 
-// NSStringFromRect and NSRectFromString come from Foundation through QuillFoundation.
+public let NSUpArrowFunctionKey = 0xF700
+public let NSDownArrowFunctionKey = 0xF701
+public let NSLeftArrowFunctionKey = 0xF702
+public let NSRightArrowFunctionKey = 0xF703
+public let NSF1FunctionKey = 0xF704
+public let NSF2FunctionKey = 0xF705
+public let NSF3FunctionKey = 0xF706
+public let NSF4FunctionKey = 0xF707
+public let NSF5FunctionKey = 0xF708
+public let NSF6FunctionKey = 0xF709
+public let NSF7FunctionKey = 0xF70A
+public let NSF8FunctionKey = 0xF70B
+public let NSF9FunctionKey = 0xF70C
+public let NSF10FunctionKey = 0xF70D
+public let NSF11FunctionKey = 0xF70E
+public let NSF12FunctionKey = 0xF70F
+public let NSDeleteFunctionKey = 0xF728
+public let NSPageUpFunctionKey = 0xF72C
+public let NSPageDownFunctionKey = 0xF72D
 
-public let NSNotFound: Int = Int.max
+// NSStringFromRect and NSRectFromString come from Foundation through QuillFoundation.
 
 // MARK: - NSImage / NSColor / NSFont / NSScreen
 //
@@ -200,9 +74,92 @@ public let NSNotFound: Int = Int.max
 // underlying class on Linux.
 
 public typealias NSImage = RSImage
+public typealias NSImageRep = RSImageRep
 public typealias NSColor = RSColor
 public typealias NSFont = RSFont
+public typealias NSFontDescriptor = QuillFoundation.UIFontDescriptor
+public let kUTTypeData = "public.data"
+public let kUTTypeText = "public.text"
+public let kUTTypeURL = "public.url"
+public let kUTTypeFileURL = "public.file-url"
+public let kStylisticAltOneOnSelector = 2
+public let kStylisticAltTwoOnSelector = 4
+public let kStylisticAlternativesType = 35
+public let kNumberSpacingType = 6
+
+public struct ImageResource: Hashable, Sendable, ExpressibleByStringLiteral {
+    public var name: String
+
+    public init(name: String, bundle: Bundle? = nil) {
+        self.name = name
+        _ = bundle
+    }
+
+    public init(stringLiteral value: String) {
+        self.init(name: value)
+    }
+
+    public static let line3HorizontalDecreaseChevronFilled = ImageResource(name: "line.3.horizontal.decrease.chevron.filled")
+    public static let line3HorizontalDecreaseChevron = ImageResource(name: "line.3.horizontal.decrease.chevron")
+    public static let bitBucketIcon = ImageResource(name: "bitBucketIcon")
+    public static let gitHubIcon = ImageResource(name: "gitHubIcon")
+    public static let gitLabIcon = ImageResource(name: "gitLabIcon")
+}
+
+public extension NSImage {
+    /// Apple's `NSImage.Name` (a String). Apps construct/extend it
+    /// (`NSImage.Name("StatusCircleYellow")`, `extension NSImage.Name { … }`).
+    typealias Name = String
+    // Apple's standard template-image names (NSImage.Name = String). Used as
+    // `NSImage(named: NSImage.addTemplateName)` (WireGuard's tunnels toolbar).
+    static let addTemplateName: Name = "NSAddTemplate"
+    static let removeTemplateName: Name = "NSRemoveTemplate"
+    static let actionTemplateName: Name = "NSActionTemplate"
+    // Standard status-dot image names (WireGuard's TunnelListRow status icon).
+    static let statusAvailableName: Name = "NSStatusAvailable"
+    static let statusNoneName: Name = "NSStatusNone"
+    static let statusPartiallyAvailableName: Name = "NSStatusPartiallyAvailable"
+    static let statusUnavailableName: Name = "NSStatusUnavailable"
+    static let imageTypes: [String] = [
+        "public.image",
+        "public.png",
+        "public.jpeg",
+        "public.tiff",
+        "com.compuserve.gif",
+    ]
+
+    convenience init(resource: ImageResource) {
+        if let image = NSImage(named: resource.name) {
+            self.init(size: image.size)
+            self.data = image.data
+        } else {
+            self.init(size: CGSize(width: 32, height: 32))
+        }
+    }
+}
 public typealias NSScreen = RSScreen
+
+public struct NSColorSpaceName: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral {
+    public var rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(stringLiteral value: String) {
+        self.rawValue = value
+    }
+
+    public static let deviceRGB = NSColorSpaceName(rawValue: "NSDeviceRGBColorSpace")
+    public static let calibratedRGB = NSColorSpaceName(rawValue: "NSCalibratedRGBColorSpace")
+}
+
+open class NSColorSpace: NSObject, @unchecked Sendable {
+    public static let deviceRGB = NSColorSpace()
+    public static let genericRGB = NSColorSpace()
+    public static let sRGB = NSColorSpace()
+    public override init() {}
+}
 
 // `NSBitmapImageRep` is the AppKit type that converts between
 // raster image formats (TIFF, JPEG, PNG, …). Enchanted uses it
@@ -227,19 +184,57 @@ public final class NSBitmapImageRep: @unchecked Sendable {
     }
 
     private let data: Data
+    /// Raw BGRA pixels + geometry when the rep was built from a CGImage
+    /// (camera/snapshot path). nil when built from container bytes.
+    internal let quillBGRAGeometry: (width: Int, height: Int, bytesPerRow: Int)?
 
     public init?(data: Data) {
         self.data = data
+        self.quillBGRAGeometry = nil
+    }
+
+    public init?(
+        bitmapDataPlanes planes: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
+        pixelsWide width: Int,
+        pixelsHigh height: Int,
+        bitsPerSample: Int,
+        samplesPerPixel: Int,
+        hasAlpha: Bool,
+        isPlanar: Bool,
+        colorSpaceName: NSColorSpaceName,
+        bytesPerRow: Int,
+        bitsPerPixel: Int
+    ) {
+        _ = (planes, bitsPerSample, samplesPerPixel, hasAlpha, isPlanar, colorSpaceName, bitsPerPixel)
+        guard width > 0, height > 0 else { return nil }
+        let rowBytes = bytesPerRow > 0 ? bytesPerRow : max(1, width * max(1, samplesPerPixel))
+        self.data = Data(count: rowBytes * height)
+        self.quillBGRAGeometry = nil
+    }
+
+    /// Pixel-carrying designated init (the `init(cgImage:)` convenience in
+    /// QuillAppKitCursorTrackingImaging.swift funnels through this).
+    internal init(quillBGRA bgra: Data, width: Int, height: Int, bytesPerRow: Int) {
+        self.data = bgra
+        self.quillBGRAGeometry = (width, height, bytesPerRow)
+    }
+
+    public var cgImage: CGImage? {
+        let image = CGImage()
+        if let geometry = quillBGRAGeometry {
+            image.width = geometry.width
+            image.height = geometry.height
+            image.quillBytesPerRow = geometry.bytesPerRow
+            image.quillBGRAPixels = Array(data)
+        }
+        return image
     }
 
     public func representation(
         using storageType: FileType,
         properties: [PropertyKey: Any]
     ) -> Data? {
-        // Pass-through. Real format conversion needs a codec
-        // backend; until then return the source bytes so callers
-        // (e.g. Enchanted's base64 upload) see non-empty data.
-        data
+        quillRepresentation(using: storageType, properties: properties)
     }
 
     /// Looser key signature for upstream call sites that hand in
@@ -248,7 +243,64 @@ public final class NSBitmapImageRep: @unchecked Sendable {
         using storageType: FileType,
         properties: [K: V]
     ) -> Data? {
-        data
+        var typed: [PropertyKey: Any] = [:]
+        for (key, value) in properties {
+            if let propertyKey = key as? PropertyKey { typed[propertyKey] = value }
+        }
+        return quillRepresentation(using: storageType, properties: typed)
+    }
+
+    private func quillRepresentation(
+        using storageType: FileType,
+        properties: [PropertyKey: Any]
+    ) -> Data? {
+        #if os(Linux)
+        let format: QuillBitmapEncodeFormat?
+        switch storageType {
+        case .png: format = .png
+        case .jpeg: format = .jpeg
+        case .tiff: format = .tiff
+        case .bmp: format = .bmp
+        case .gif, .jpeg2000: format = nil
+        }
+        guard let format else {
+            // gdk-pixbuf has no GIF/JPEG2000 writer; fall back to the
+            // pass-through so callers still see bytes (pre-rung-4 behavior).
+            return data
+        }
+        var options: [(key: String, value: String)] = []
+        if format == .jpeg {
+            let factor = (properties[.compressionFactor] as? Double)
+                ?? (properties[.compressionFactor] as? CGFloat).map(Double.init)
+                ?? (properties[.compressionFactor] as? Float).map(Double.init)
+                ?? 0.9
+            let quality = Int((factor * 100).rounded())
+            options.append(("quality", String(max(1, min(100, quality)))))
+        }
+        if format == .tiff,
+           let method = properties[.compressionMethod] as? TIFFCompression {
+            // gdk-pixbuf's TIFF "compression" option takes libtiff codes;
+            // LZW (5) and none (1) map directly. Unsupported schemes fall
+            // back to the writer default rather than failing the save.
+            switch method {
+            case .lzw: options.append(("compression", "5"))
+            case .none: options.append(("compression", "1"))
+            default: break
+            }
+        }
+        if let geometry = quillBGRAGeometry {
+            return quillEncodeBGRAPixels(
+                data, width: geometry.width, height: geometry.height,
+                bytesPerRow: geometry.bytesPerRow, format: format, options: options
+            )
+        }
+        // Container bytes in: transcode to the requested format; if the bytes
+        // don't decode, fall back to pass-through (Apple returns nil for
+        // corrupt input, but pre-rung-4 callers relied on bytes out).
+        return quillTranscodeEncodedImageData(data, format: format, options: options) ?? data
+        #else
+        return data
+        #endif
     }
 }
 
@@ -260,21 +312,30 @@ public extension NSColor {
     static let textColor = NSColor()
     static let textBackgroundColor = NSColor()
     static let controlBackgroundColor = NSColor()
+    static let controlColor = NSColor()
+    static let controlTextColor = NSColor()
     static let controlAccentColor = NSColor()
+    static let disabledControlTextColor = NSColor(red: 0.55, green: 0.55, blue: 0.57, alpha: 1)
+    static let systemFill = NSColor(red: 0.47, green: 0.47, blue: 0.50, alpha: 0.20)
+    static let secondarySystemFill = NSColor(red: 0.47, green: 0.47, blue: 0.50, alpha: 0.16)
+    static let tertiarySystemFill = NSColor(red: 0.47, green: 0.47, blue: 0.50, alpha: 0.12)
+    static let quaternarySystemFill = NSColor(red: 0.47, green: 0.47, blue: 0.50, alpha: 0.08)
     static let selectedTextBackgroundColor = NSColor()
+    static let unemphasizedSelectedTextBackgroundColor = NSColor()
     static let selectedContentBackgroundColor = NSColor()
+    static let unemphasizedSelectedContentBackgroundColor = NSColor()
     static let separatorColor = NSColor()
     static let windowBackgroundColor = NSColor()
     static let underPageBackgroundColor = NSColor()
     static let gridColor = NSColor()
     static let highlightColor = NSColor()
+    static let findHighlightColor = NSColor(red: 1.0, green: 0.86, blue: 0.32, alpha: 1)
     static let shadowColor = NSColor()
 
     // Phase B: standard hue presets with real RGB values. NSColor.black,
     // .white, .clear, .orange come from RSColor (QuillFoundation), so
     // we only declare the rest here. Values match Apple's deviceRGB
     // generic colors closely enough for common drawing.
-    static let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
     static let green = NSColor(red: 0, green: 1, blue: 0, alpha: 1)
     static let blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1)
     static let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
@@ -285,6 +346,10 @@ public extension NSColor {
     static let gray = NSColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1)
     static let lightGray = NSColor(red: 0.66, green: 0.66, blue: 0.66, alpha: 1)
     static let brown = NSColor(red: 0.6, green: 0.4, blue: 0.2, alpha: 1)
+    static let systemGreen = NSColor(red: 0.204, green: 0.780, blue: 0.349, alpha: 1)
+    static let systemOrange = NSColor(red: 1.0, green: 0.584, blue: 0.0, alpha: 1)
+    static let selectedControlColor = NSColor(red: 0.0, green: 0.478, blue: 1.0, alpha: 1)
+    static let keyboardFocusIndicatorColor = NSColor(red: 0.0, green: 0.478, blue: 1.0, alpha: 1)
 
     struct Name: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral {
         public var rawValue: String
@@ -292,20 +357,81 @@ public extension NSColor {
         public init(stringLiteral value: String) { self.rawValue = value }
     }
 
+    enum SystemEffect: Sendable {
+        case pressed
+        case deepPressed
+        case disabled
+        case rollover
+    }
+
     convenience init(name: NSColor.Name?, dynamicProvider: @escaping (NSAppearance) -> NSColor) {
         self.init()
     }
-    convenience init(white: CGFloat, alpha: CGFloat) { self.init() }
-    convenience init(deviceWhite: CGFloat, alpha: CGFloat) { self.init() }
-    convenience init(calibratedWhite: CGFloat, alpha: CGFloat) { self.init() }
-    convenience init(srgbRed: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) { self.init() }
-    convenience init(deviceRed: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) { self.init() }
-    convenience init(calibratedRed: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) { self.init() }
-    convenience init(hue: CGFloat, saturation: CGFloat, brightness: CGFloat, alpha: CGFloat) { self.init() }
+    // init(white:alpha:) lives on the RSColor class itself (QuillFoundation) —
+    // one owner; a second extension copy here made the pair ambiguous from
+    // modules that import both QuillAppKit and SignalServiceKitObjCPort.
+    convenience init(deviceWhite: CGFloat, alpha: CGFloat) { self.init(white: deviceWhite, alpha: alpha) }
+    convenience init(calibratedWhite: CGFloat, alpha: CGFloat) { self.init(white: calibratedWhite, alpha: alpha) }
+    convenience init(srgbRed: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+        self.init(red: srgbRed, green: green, blue: blue, alpha: alpha)
+    }
+    convenience init(deviceRed: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+        self.init(red: deviceRed, green: green, blue: blue, alpha: alpha)
+    }
+    convenience init(calibratedRed: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+        self.init(red: calibratedRed, green: green, blue: blue, alpha: alpha)
+    }
+    convenience init(calibratedHue hue: CGFloat, saturation: CGFloat, brightness: CGFloat, alpha: CGFloat) {
+        self.init(hue: hue, saturation: saturation, brightness: brightness, alpha: alpha)
+    }
+    convenience init?(cgColor: CGColor) {
+        let components = cgColor.components ?? [0, 0, 0, 1]
+        let red: CGFloat
+        let green: CGFloat
+        let blue: CGFloat
+        let alpha: CGFloat
+        if components.count == 2 {
+            red = components[0]
+            green = components[0]
+            blue = components[0]
+            alpha = components[1]
+        } else {
+            red = components.count > 0 ? components[0] : 0
+            green = components.count > 1 ? components[1] : red
+            blue = components.count > 2 ? components[2] : red
+            alpha = components.count > 3 ? components[3] : 1
+        }
+        self.init(red: red, green: green, blue: blue, alpha: alpha)
+    }
 
-    func withAlphaComponent(_ alpha: CGFloat) -> NSColor { self }
-    func blended(withFraction f: CGFloat, of c: NSColor) -> NSColor? { self }
-    func usingColorSpace(_ space: Any) -> NSColor? { self }
+    func withAlphaComponent(_ alpha: CGFloat) -> NSColor {
+        NSColor(red: _red, green: _green, blue: _blue, alpha: alpha)
+    }
+
+    func withSystemEffect(_ effect: SystemEffect) -> NSColor {
+        switch effect {
+        case .disabled:
+            return withAlphaComponent(_alpha * 0.45)
+        case .pressed:
+            return blended(withFraction: 0.12, of: .black) ?? self
+        case .deepPressed:
+            return blended(withFraction: 0.22, of: .black) ?? self
+        case .rollover:
+            return blended(withFraction: 0.10, of: .white) ?? self
+        }
+    }
+
+    func blended(withFraction f: CGFloat, of c: NSColor) -> NSColor? {
+        let fraction = max(0, min(1, f))
+        return NSColor(
+            red: _red + (c._red - _red) * fraction,
+            green: _green + (c._green - _green) * fraction,
+            blue: _blue + (c._blue - _blue) * fraction,
+            alpha: _alpha + (c._alpha - _alpha) * fraction
+        )
+    }
+    func usingColorSpace(_ space: NSColorSpace) -> NSColor? { self }
+    func usingColorSpaceName(_ colorSpaceName: NSColorSpaceName) -> NSColor? { self }
     var redComponent: CGFloat { _red }
     var greenComponent: CGFloat { _green }
     var blueComponent: CGFloat { _blue }
@@ -315,16 +441,72 @@ public extension NSColor {
     var brightnessComponent: CGFloat { 0 }
 }
 
+public extension Optional where Wrapped == NSColor {
+    static var systemFill: NSColor? { .systemFill }
+    static var secondarySystemFill: NSColor? { .secondarySystemFill }
+    static var tertiarySystemFill: NSColor? { .tertiarySystemFill }
+    static var quaternarySystemFill: NSColor? { .quaternarySystemFill }
+}
+
+open class NSGraphicsContext: NSObject, @unchecked Sendable {
+    nonisolated(unsafe) public static var current: NSGraphicsContext? = NSGraphicsContext(cgContext: CGContext(), flipped: false)
+    public let cgContext: CGContext
+    public let isFlipped: Bool
+
+    public init(cgContext: CGContext, flipped: Bool) {
+        self.cgContext = cgContext
+        self.isFlipped = flipped
+        super.init()
+    }
+}
+
+/// NSFontManager font-trait mask. WireGuard's ConfTextStorage derives its italic
+/// font via `convert(_:toHaveTrait: .italicFontMask)`. Compile-only constants.
+public struct NSFontTraitMask: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let italicFontMask = NSFontTraitMask(rawValue: 1 << 0)
+    public static let boldFontMask = NSFontTraitMask(rawValue: 1 << 1)
+    public static let unitalicFontMask = NSFontTraitMask(rawValue: 1 << 2)
+    public static let unboldFontMask = NSFontTraitMask(rawValue: 1 << 3)
+    public static let narrowFontMask = NSFontTraitMask(rawValue: 1 << 4)
+    public static let expandedFontMask = NSFontTraitMask(rawValue: 1 << 5)
+    public static let condensedFontMask = NSFontTraitMask(rawValue: 1 << 6)
+    public static let smallCapsFontMask = NSFontTraitMask(rawValue: 1 << 7)
+    public static let fixedPitchFontMask = NSFontTraitMask(rawValue: 1 << 8)
+}
+
 public extension NSFont {
-    static func systemFont(ofSize: CGFloat, weight: NSFont.Weight) -> NSFont { NSFont() }
-    static func boldSystemFont(ofSize: CGFloat) -> NSFont { NSFont() }
-    static func monospacedSystemFont(ofSize: CGFloat, weight: NSFont.Weight) -> NSFont { NSFont() }
-    static func monospacedDigitSystemFont(ofSize: CGFloat, weight: NSFont.Weight) -> NSFont { NSFont() }
+    static func systemFont(ofSize: CGFloat, weight: NSFont.Weight) -> NSFont {
+        _ = weight
+        return NSFont(pointSize: ofSize)
+    }
+    static func systemFont(ofSize: CGFloat, weight: NSFont.Weight, width: NSFont.Width) -> NSFont {
+        _ = (weight, width)
+        return NSFont(pointSize: ofSize)
+    }
+    static func boldSystemFont(ofSize: CGFloat) -> NSFont { NSFont(pointSize: ofSize) }
+    static func labelFont(ofSize: CGFloat) -> NSFont { NSFont(pointSize: ofSize) }
+    static func monospacedSystemFont(ofSize: CGFloat, weight: NSFont.Weight) -> NSFont {
+        _ = weight
+        return NSFont(pointSize: ofSize, fontName: "Menlo")
+    }
+    static func monospacedDigitSystemFont(ofSize: CGFloat, weight: NSFont.Weight) -> NSFont {
+        _ = weight
+        return NSFont(pointSize: ofSize, fontName: "Menlo")
+    }
     static var labelFontSize: CGFloat { 13 }
     static var systemFontSize: CGFloat { 13 }
     static var smallSystemFontSize: CGFloat { 11 }
+    static func systemFontSize(for controlSize: NSControl.ControlSize) -> CGFloat {
+        switch controlSize {
+        case .regular: return systemFontSize
+        case .small: return smallSystemFontSize
+        case .mini: return 9
+        case .large: return 15
+        }
+    }
 
-    var pointSize: CGFloat { 13 }
     var fontName: String { "System" }
     var familyName: String? { "System" }
 
@@ -375,7 +557,21 @@ open class NSFontManager: NSObject, @unchecked Sendable {
     ]
 
     public func availableFonts() -> [String] { Self.fallbackFonts }
-    public func availableFontFamilies() -> [String] { Self.fallbackFontFamilies }
+    public var availableFontFamilies: [String] { Self.fallbackFontFamilies }
+    /// Font-trait / weight conversion. Compile-stubs (return the input font);
+    /// WireGuard's ConfTextStorage derives bold/italic variants of its base font.
+    public func convert(_ font: NSFont, toHaveTrait trait: NSFontTraitMask) -> NSFont { font }
+    public func convert(_ font: NSFont, toNotHaveTrait trait: NSFontTraitMask) -> NSFont { font }
+    public func convertWeight(_ upFlag: Bool, of font: NSFont) -> NSFont { font }
+    public func font(
+        withFamily family: String,
+        traits: NSFontTraitMask,
+        weight: Int,
+        size: CGFloat
+    ) -> NSFont? {
+        _ = (family, traits, weight)
+        return NSFont.systemFont(ofSize: size)
+    }
     public func availableMembers(ofFontFamily fontFamily: String) -> [[Any]]? {
         switch fontFamily {
         case "Courier":
@@ -418,6 +614,8 @@ open class NSFontManager: NSObject, @unchecked Sendable {
 }
 
 open class NSAppearance: NSObject, @unchecked Sendable {
+    nonisolated(unsafe) public static var current: NSAppearance?
+
     public struct Name: RawRepresentable, Hashable, Sendable {
         public var rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
@@ -440,6 +638,10 @@ open class NSAppearance: NSObject, @unchecked Sendable {
     public init?(named name: NSAppearance.Name) {
         self.name = name
         super.init()
+    }
+
+    public static func currentDrawing() -> NSAppearance {
+        current ?? NSAppearance(named: .aqua) ?? NSAppearance()
     }
 
     public func bestMatch(from appearances: [Name]) -> Name? {
@@ -511,36 +713,302 @@ open class NSAppearance: NSObject, @unchecked Sendable {
 
 // MARK: - NSResponder / NSView / NSViewController / NSWindow
 
-open class NSResponder: NSObject {
+// EPIC #512: Apple's NSResponder is @MainActor. The entire responder tree —
+// NSView, NSControl and every view subclass, NSWindow + panels,
+// NSWindowController, NSApplication, NSPopover — inherits this isolation,
+// matching the macOS SDK. GTK/Qt callbacks enter via MainActor.assumeIsolated
+// (the GTK main loop IS the main thread), the blessed boundary pattern.
+@preconcurrency @MainActor
+open class NSResponder: NSObject, @preconcurrency QuillSelectorDispatching {
+    /// Linux target-action dispatch base (no ObjC runtime). AppKitLowering injects
+    /// an `override` of this into every NSResponder subclass (NSView /
+    /// NSViewController / NSControl / NSWindow / NSTextView / NSButton …) that
+    /// declares `@objc` actions; each override switches on `selector.name` and
+    /// falls through to `super.quillPerform` for inherited selectors, terminating
+    /// here in a no-op. CLASS-BODY (not an extension) so the overrides are
+    /// reachable through a base-class-typed reference (NSControl.sendAction casts
+    /// `target as? QuillSelectorDispatching`). See QuillSelectorDispatching
+    /// (QuillFoundation).
+    open func quillPerform(_ selector: Selector, with sender: Any?) {}
+
     fileprivate weak var quillExplicitNextResponder: NSResponder?
 
-    public override init() {}
+    /// Opaque native-backend widget handle (e.g. a QWidget for QuillAppKitQt).
+    /// Stored here — tied to the object's lifetime — instead of in an
+    /// ObjectIdentifier-keyed side table, so a deallocated object's address
+    /// being reused can never hand a new object a stale handle. Backends that
+    /// prefer side tables (QuillAppKitGTK today) may ignore this.
+    public var quillBackendHandle: UnsafeMutableRawPointer?
+    open var undoManager: UndoManager? { nil }
+
+    // nonisolated: pure storage init, so nonisolated subclass inits
+    // (NSViewController/NSView lowering ergonomics) can delegate to it.
+    nonisolated public override init() {}
     open var nextResponder: NSResponder? {
         get { quillExplicitNextResponder }
         set { quillExplicitNextResponder = newValue }
     }
     open func mouseDown(with event: NSEvent) { nextResponder?.mouseDown(with: event) }
     open func mouseUp(with event: NSEvent) { nextResponder?.mouseUp(with: event) }
+    open func rightMouseDown(with event: NSEvent) { nextResponder?.rightMouseDown(with: event) }
+    open func rightMouseUp(with event: NSEvent) { nextResponder?.rightMouseUp(with: event) }
+    open func otherMouseDown(with event: NSEvent) { nextResponder?.otherMouseDown(with: event) }
+    open func otherMouseUp(with event: NSEvent) { nextResponder?.otherMouseUp(with: event) }
     open func mouseDragged(with event: NSEvent) { nextResponder?.mouseDragged(with: event) }
+    open func rightMouseDragged(with event: NSEvent) { nextResponder?.rightMouseDragged(with: event) }
+    open func otherMouseDragged(with event: NSEvent) { nextResponder?.otherMouseDragged(with: event) }
     open func mouseMoved(with event: NSEvent) { nextResponder?.mouseMoved(with: event) }
-    open func keyDown(with event: NSEvent) { nextResponder?.keyDown(with: event) }
+    open func mouseEntered(with event: NSEvent) { nextResponder?.mouseEntered(with: event) }
+    open func mouseExited(with event: NSEvent) { nextResponder?.mouseExited(with: event) }
+    // @MainActor: key events are delivered on the main thread, and overrides
+    // (e.g. WireGuard's TunnelsListTableViewController.keyDown calling the
+    // @MainActor handleRemoveTunnelAction on Delete) need that isolation. Same
+    // rationale as cancelOperation below.
+    @MainActor open func keyDown(with event: NSEvent) { nextResponder?.keyDown(with: event) }
     open func keyUp(with event: NSEvent) { nextResponder?.keyUp(with: event) }
+    open func interpretKeyEvents(_ eventArray: [NSEvent]) { _ = eventArray }
     open func flagsChanged(with event: NSEvent) { nextResponder?.flagsChanged(with: event) }
     open func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+    open func cursorUpdate(with event: NSEvent) { nextResponder?.cursorUpdate(with: event) }
+    open func pressureChange(with event: NSEvent) { nextResponder?.pressureChange(with: event) }
+    open func smartMagnify(with event: NSEvent) { nextResponder?.smartMagnify(with: event) }
+    open func magnify(with event: NSEvent) { nextResponder?.magnify(with: event) }
+    open func swipe(with event: NSEvent) { nextResponder?.swipe(with: event) }
+    open func beginGesture(with event: NSEvent) { nextResponder?.beginGesture(with: event) }
+    open func endGesture(with event: NSEvent) { nextResponder?.endGesture(with: event) }
+    open func rotate(with event: NSEvent) { nextResponder?.rotate(with: event) }
+    open func touchesBegan(with event: NSEvent) { nextResponder?.touchesBegan(with: event) }
+    open func touchesMoved(with event: NSEvent) { nextResponder?.touchesMoved(with: event) }
+    open func touchesEnded(with event: NSEvent) { nextResponder?.touchesEnded(with: event) }
+    open func touchesCancelled(with event: NSEvent) { nextResponder?.touchesCancelled(with: event) }
+    open func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { nextResponder?.draggingEntered(sender) ?? [] }
+    open func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { nextResponder?.draggingUpdated(sender) ?? [] }
+    open func draggingExited(_ sender: NSDraggingInfo?) { nextResponder?.draggingExited(sender) }
+    open func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { nextResponder?.prepareForDragOperation(sender) ?? false }
+    open func performDragOperation(_ sender: NSDraggingInfo) -> Bool { nextResponder?.performDragOperation(sender) ?? false }
+    open func concludeDragOperation(_ sender: NSDraggingInfo?) { nextResponder?.concludeDragOperation(sender) }
+    open func draggingEnded(_ sender: NSDraggingInfo?) { nextResponder?.draggingEnded(sender) }
+    open func menu(for event: NSEvent) -> NSMenu? { nextResponder?.menu(for: event) }
+    open class func accessibilityFocusedUIElement() -> Any? { nil }
+    open func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    open var mouseDownCanMoveWindow: Bool { false }
     open var acceptsFirstResponder: Bool { false }
     open func becomeFirstResponder() -> Bool { true }
     open func resignFirstResponder() -> Bool { true }
+    open func copy(_ sender: Any?) { _ = sender }
+    open func paste(_ sender: Any?) { _ = sender }
+    open func selectAll(_ sender: Any?) { _ = sender }
+    open func selectLine(_ sender: Any?) { _ = sender }
+    open func selectWord(_ sender: Any?) { _ = sender }
+    open func yank(_ sender: Any?) { _ = sender }
+    open func deleteBackward(_ sender: Any?) { _ = sender }
+    open func deleteBackwardByDecomposingPreviousCharacter(_ sender: Any?) { _ = sender }
+    open func deleteForward(_ sender: Any?) { _ = sender }
+    open func deleteWordBackward(_ sender: Any?) { _ = sender }
+    open func deleteWordForward(_ sender: Any?) { _ = sender }
+    open func deleteToBeginningOfLine(_ sender: Any?) { _ = sender }
+    open func deleteToEndOfLine(_ sender: Any?) { _ = sender }
+    open func deleteToBeginningOfParagraph(_ sender: Any?) { _ = sender }
+    open func deleteToEndOfParagraph(_ sender: Any?) { _ = sender }
+    open func insertNewline(_ sender: Any?) { _ = sender }
+    open func insertTab(_ sender: Any?) { _ = sender }
+    open func insertText(_ insertString: Any) { _ = insertString }
+    open func moveUp(_ sender: Any?) { _ = sender }
+    open func moveUpAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveDown(_ sender: Any?) { _ = sender }
+    open func moveDownAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveLeft(_ sender: Any?) { _ = sender }
+    open func moveLeftAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveRight(_ sender: Any?) { _ = sender }
+    open func moveRightAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveWordLeft(_ sender: Any?) { _ = sender }
+    open func moveWordLeftAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveWordRight(_ sender: Any?) { _ = sender }
+    open func moveWordRightAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveToLeftEndOfLine(_ sender: Any?) { _ = sender }
+    open func moveToLeftEndOfLineAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveToRightEndOfLine(_ sender: Any?) { _ = sender }
+    open func moveToRightEndOfLineAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveToBeginningOfParagraph(_ sender: Any?) { _ = sender }
+    open func moveToBeginningOfParagraphAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveToEndOfParagraph(_ sender: Any?) { _ = sender }
+    open func moveToEndOfParagraphAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveToBeginningOfDocument(_ sender: Any?) { _ = sender }
+    open func moveToBeginningOfDocumentAndModifySelection(_ sender: Any?) { _ = sender }
+    open func moveToEndOfDocument(_ sender: Any?) { _ = sender }
+    open func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { _ = sender }
+    open func pageUp(_ sender: Any?) { _ = sender }
+    open func pageUpAndModifySelection(_ sender: Any?) { _ = sender }
+    open func pageDown(_ sender: Any?) { _ = sender }
+    open func pageDownAndModifySelection(_ sender: Any?) { _ = sender }
+    open func doCommand(by selector: Selector) { _ = selector }
+    open func responds(to aSelector: Selector!) -> Bool {
+        _ = aSelector
+        return false
+    }
+    /// `cancelOperation(_:)` — the Esc / Cmd-. action method. Apple's NSResponder
+    /// is @MainActor, so this method is marked @MainActor: subclass overrides that
+    /// call @MainActor UI methods (e.g. WireGuard's LogViewController.cancelOperation
+    /// → closeClicked()) inherit the isolation and type-check. Compile-stub; real
+    /// responder-chain dispatch is a runtime concern.
+    @MainActor open func cancelOperation(_ sender: Any?) {}
+    @MainActor open func performTextFinderAction(_ sender: Any?) {}
+    /// Action-routing hook (NSResponder). WireGuard's ManageTunnelsRootViewController
+    /// overrides it to forward toolbar/menu actions (handleAddEmptyTunnelAction etc.)
+    /// to its child list/detail VCs. @MainActor so the override can reach those
+    /// @MainActor child-VC properties. Default returns nil (no supplemental target).
+    @MainActor open func supplementalTarget(forAction action: Selector, sender: Any?) -> Any? { nil }
+}
+
+public protocol NSValidatedUserInterfaceItem: AnyObject {
+    var action: Selector? { get }
+    var tag: Int { get }
+}
+
+public protocol NSUserInterfaceValidations: AnyObject {
+    func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool
+}
+
+public extension NSUserInterfaceValidations {
+    func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        _ = item
+        return true
+    }
+}
+
+@MainActor public protocol NSTextInputClient: AnyObject {
+    func insertText(_ string: Any, replacementRange: NSRange)
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange)
+    func unmarkText()
+    func selectedRange() -> NSRange
+    func markedRange() -> NSRange
+    func hasMarkedText() -> Bool
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString?
+    func validAttributesForMarkedText() -> [NSAttributedString.Key]
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect
+    func characterIndex(for point: NSPoint) -> Int
+}
+
+public protocol NSTextContent: AnyObject {}
+
+public struct NSTextContentType: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral {
+    public var rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public init(stringLiteral value: String) { self.rawValue = value }
+}
+
+open class NSTextInputContext: NSObject, @unchecked Sendable {
+    public weak var client: NSTextInputClient?
+    public init(client: NSTextInputClient? = nil) {
+        self.client = client
+        super.init()
+    }
+    open func handleEvent(_ event: NSEvent) -> Bool {
+        _ = event
+        return false
+    }
+    open func discardMarkedText() {}
+    open func invalidateCharacterCoordinates() {}
+    open func textInputClientWillStartScrollingOrZooming() {}
+    open func textInputClientDidEndScrollingOrZooming() {}
+}
+
+open class NSTextFinder: NSObject, @unchecked Sendable {
+    public enum Action: Int, Sendable {
+        case showFindInterface
+        case nextMatch
+        case previousMatch
+        case replaceAll
+        case replace
+        case replaceAndFind
+        case setSearchString
+        case replaceAllInSelection
+        case selectAll
+        case selectAllInSelection
+        case hideFindInterface
+        case showReplaceInterface
+        case hideReplaceInterface
+    }
+}
+
+/// Mirrors `NSLayoutGuide`: a rectangular region that participates in Auto
+/// Layout without being a view (lighter than a spacer view). Exposes the same
+/// anchors as NSView so unmodified source can constrain to it. COMPILE-stub: the
+/// anchors build real NSLayoutConstraints, but the Qt solve pass currently only
+/// positions NSView items — honoring guide frames in the solve is a follow-up.
+public final class NSLayoutGuide: NSObject {
+    public weak var owningView: NSView?
+    public var identifier: String = ""
+
+    public override init() { super.init() }
+
+    public var topAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .top) }
+    public var bottomAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .bottom) }
+    public var leadingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .leading) }
+    public var trailingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .trailing) }
+    public var leftAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .leading) }
+    public var rightAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .trailing) }
+    public var widthAnchor: NSLayoutDimension { NSLayoutDimension(item: self, attribute: .width) }
+    public var heightAnchor: NSLayoutDimension { NSLayoutDimension(item: self, attribute: .height) }
+    public var centerXAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .centerX) }
+    public var centerYAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .centerY) }
+}
+
+public protocol NSViewToolTipOwner: AnyObject {
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String
+}
+
+public extension NSViewToolTipOwner {
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        _ = (view, tag, point, data)
+        return ""
+    }
+}
+
+public enum NSFocusRingType: UInt, Sendable {
+    case `default`, none, exterior
+}
+
+public enum NSPressureBehavior: Int, Sendable {
+    case unknown = -1
+    case primaryDefault = 0
+    case primaryClick = 1
+    case primaryGeneric = 2
+    case primaryAccelerator = 3
+    case primaryDeepClick = 5
+}
+
+open class NSPressureConfiguration: NSObject, @unchecked Sendable {
+    public let pressureBehavior: NSPressureBehavior
+    public init(pressureBehavior: NSPressureBehavior) {
+        self.pressureBehavior = pressureBehavior
+        super.init()
+    }
 }
 
 open class NSView: NSResponder {
-    public var frame: NSRect = .zero {
+    /// Posted when a view's frame/bounds change (when posts*ChangedNotifications
+    /// is set). WireGuard's LogViewController observes these to autoscroll.
+    public static let frameDidChangeNotification = Notification.Name("NSViewFrameDidChangeNotification")
+    public static let boundsDidChangeNotification = Notification.Name("NSViewBoundsDidChangeNotification")
+    public var postsFrameChangedNotifications: Bool = false
+    public var postsBoundsChangedNotifications: Bool = false
+    /// `scroll(_:)` — scroll the view's content so `point` is at the origin.
+    /// WireGuard's LogViewController calls it on the table to keep the tail
+    /// visible. Compile-stub until the Qt scroll-view backend honors it.
+    open func scroll(_ point: NSPoint) { setBoundsOrigin(point) }
+    /// Hover tooltip. WireGuard sets it on detail-row buttons (ButtonRow.buttonToolTip)
+    /// and table cells. Compile-stub (stored) until the Qt backend wires native tooltips.
+    public var toolTip: String?
+    open var frame: NSRect = .zero {
         didSet {
             guard frame != oldValue else { return }
             quillUpdateBoundsSize(from: oldValue.size, to: frame.size)
             needsLayout = true
         }
     }
-    public var bounds: NSRect = .zero {
+    open var bounds: NSRect = .zero {
         didSet {
             if bounds != oldValue {
                 needsLayout = true
@@ -548,25 +1016,80 @@ open class NSView: NSResponder {
         }
     }
     public var subviews: [NSView] = []
+    public private(set) var constraints: [NSLayoutConstraint] = []
+    private let quillSafeAreaLayoutGuide = NSLayoutGuide()
+    private var nextToolTipTag: ToolTipTag = 1
+    private var quillCursorRectStorage: [QuillCursorRect] = []
+    private var quillInputContextStorage: NSTextInputContext?
     public weak var superview: NSView?
     public weak var window: NSWindow?
-    public var isHidden: Bool = false
-    public var alphaValue: CGFloat = 1
-    public var wantsLayer: Bool = false
-    public var layer: Any?
+    open var menu: NSMenu?
+    public var accessibilityIdentifier: String?
+    private var quillAccessibilityLabel: String?
+    open var isHidden: Bool = false
+    open var isHiddenOrHasHiddenAncestor: Bool {
+        isHidden || (superview?.isHiddenOrHasHiddenAncestor ?? false)
+    }
+    open var alphaValue: CGFloat = 1
+    open var isOpaque: Bool { false }
+    open var wantsLayer: Bool = false
+    open var layer: CALayer?
+    open var inputContext: NSTextInputContext? {
+        if quillInputContextStorage == nil {
+            quillInputContextStorage = NSTextInputContext(client: self as? NSTextInputClient)
+        }
+        return quillInputContextStorage
+    }
+    open var shadow: NSShadow?
+    open var focusRingType: NSFocusRingType = .default
+    open var pressureConfiguration: NSPressureConfiguration?
     public var translatesAutoresizingMaskIntoConstraints: Bool = true
-    public var needsLayout: Bool = true
+    open var tag: Int = 0
+    open var frameCenterRotation: CGFloat = 0
+    open var animations: [String: Any]? = nil
+    open var contentFilters: [Any]?
+    public private(set) var gestureRecognizers: [NSGestureRecognizer] = []
+    open var needsLayout: Bool = true
     private var quillNeedsDisplay: Bool = false
-    public var needsDisplay: Bool {
+    open var needsDisplay: Bool {
         get { window == nil ? false : quillNeedsDisplay }
         set {
             guard newValue else { return }
             quillMarkNeedsDisplay()
         }
     }
+
+    open func setAccessibilityIdentifier(_ identifier: String?) {
+        accessibilityIdentifier = identifier
+    }
+
+    open func setAccessibilityLabel(_ label: String?) {
+        quillAccessibilityLabel = label
+    }
+
+    open func sizeThatFits(_ size: NSSize) -> NSSize {
+        let intrinsic = intrinsicContentSize
+        return intrinsic == .zero ? size : intrinsic
+    }
+
+    open func isDescendant(of view: NSView) -> Bool {
+        var current = superview
+        while let candidate = current {
+            if candidate === view { return true }
+            current = candidate.superview
+        }
+        return false
+    }
+    /// The appearance the view actually renders with (light/dark). Compile-stub
+    /// (a default NSAppearance); WireGuard's ConfTextView reads it to theme its
+    /// syntax colors, and overrides `viewDidChangeEffectiveAppearance()` to re-theme.
+    public var effectiveAppearance: NSAppearance = NSAppearance()
+    open var appearance: NSAppearance?
+    open func viewDidChangeEffectiveAppearance() {}
     public var clipsToBounds: Bool = false
     public var autoresizingMask: AutoresizingMask = []
     public var identifier: NSUserInterfaceItemIdentifier?
+    open var documentVisibleRect: NSRect { bounds }
 
     open override var nextResponder: NSResponder? {
         get { quillExplicitNextResponder ?? superview ?? window }
@@ -585,18 +1108,54 @@ open class NSView: NSResponder {
         public static let maxYMargin = AutoresizingMask(rawValue: 1 << 5)
     }
 
-    public override init() { super.init() }
+    public struct QuillCursorRect {
+        public let rect: NSRect
+        public let cursor: NSCursor
+
+        public init(rect: NSRect, cursor: NSCursor) {
+            self.rect = rect
+            self.cursor = cursor
+        }
+    }
+
+    // Convenience (not designated) so NSView matches real AppKit, where the
+    // designated initializers are init(frame:)/init?(coder:) — a subclass's
+    // `convenience init()` then needs no `override` (lets unmodified upstream
+    // ViewControllers compile). See issue #231. `override` because this overrides
+    // NSResponder's designated init(); being *convenience* is what frees subclasses.
+    public override convenience init() { self.init(frame: .zero) }
+    // Main-actor isolated like Apple's NSView initializer so upstream AppKit
+    // subclasses compiled under MainActor default isolation can override it.
     public init(frame: NSRect) {
         super.init()
         self.frame = frame
         bounds = NSRect(origin: .zero, size: frame.size)
+        addLayoutGuide(quillSafeAreaLayoutGuide)
     }
 
-    public func addSubview(_ v: NSView) {
+    /// NSCoding designated init — `required`, exactly as on Apple (where NSView
+    /// adopts NSCoding), so an unmodified upstream subclass can declare
+    /// `required init?(coder:)` WITHOUT `override` and call `super.init(coder:)`
+    /// (SolderScope's MicroscopeNSView does both). There is no unarchiving on
+    /// Linux: the coder is ignored and the view starts zero-framed, equivalent
+    /// to `init(frame: .zero)`. NOTE: because this is `required`, any NSView
+    /// subclass that declares its own designated init must also declare it —
+    /// real AppKit forces the exact same boilerplate, so upstream app sources
+    /// already carry it; QuillAppKit's own designated-init subclasses
+    /// (NSScrollView, NSButton, NSPopUpButton, NSHostingView, WKWebView)
+    /// declare it alongside their inits. Convenience-only subclasses (e.g.
+    /// NSTextField, NSSlider, NSStackView) inherit it automatically.
+    /// Class-isolated like Apple's (no nonisolated delegation path needs it).
+    public required init?(coder: NSCoder) {
+        super.init()
+        addLayoutGuide(quillSafeAreaLayoutGuide)
+    }
+
+    open func addSubview(_ v: NSView) {
         insertSubview(v, at: subviews.count)
     }
 
-    public func addSubview(_ v: NSView, positioned: NSWindow.OrderingMode, relativeTo: NSView?) {
+    open func addSubview(_ v: NSView, positioned: NSWindow.OrderingMode, relativeTo: NSView?) {
         let index: Int
         if let relativeTo, let relativeIndex = subviews.firstIndex(where: { $0 === relativeTo }) {
             switch positioned {
@@ -617,8 +1176,9 @@ open class NSView: NSResponder {
         insertSubview(v, at: index)
     }
 
-    public func removeFromSuperview() {
+    open func removeFromSuperview() {
         guard let parent = superview else { return }
+        parent.willRemoveSubview(self)
         viewWillMove(toSuperview: nil)
         parent.subviews.removeAll { $0 === self }
         superview = nil
@@ -626,8 +1186,17 @@ open class NSView: NSResponder {
         parent.quillMarkNeedsDisplay()
         viewDidMoveToSuperview()
     }
-    public func setFrameSize(_ s: NSSize) { frame.size = s }
-    public func setFrameOrigin(_ p: NSPoint) { frame.origin = p }
+    open func removeFromSuperviewWithoutNeedingDisplay() {
+        removeFromSuperview()
+    }
+    open func setFrameSize(_ s: NSSize) { frame.size = s }
+    open func setFrameOrigin(_ p: NSPoint) { frame.origin = p }
+    open func setBoundsOrigin(_ p: NSPoint) { bounds.origin = p }
+    open func scroll(to newOrigin: NSPoint) { setBoundsOrigin(newOrigin) }
+    open func scrollToVisible(_ rect: NSRect) -> Bool {
+        _ = rect
+        return true
+    }
     public func layoutSubtreeIfNeeded() {
         if needsLayout {
             layout()
@@ -638,12 +1207,55 @@ open class NSView: NSResponder {
             subview.layoutSubtreeIfNeeded()
         }
     }
+
+    open func updateConstraintsForSubtreeIfNeeded() {
+        for subview in subviews {
+            subview.updateConstraintsForSubtreeIfNeeded()
+        }
+    }
+
+    open func updateConstraints() {}
+
+    open var fittingSize: NSSize {
+        let intrinsic = intrinsicContentSize
+        let width = intrinsic.width == Self.noIntrinsicMetric ? frame.width : intrinsic.width
+        let height = intrinsic.height == Self.noIntrinsicMetric ? frame.height : intrinsic.height
+        if width > 0 || height > 0 {
+            return NSSize(width: max(0, width), height: max(0, height))
+        }
+        return .zero
+    }
+
     open func display() {
         quillDisplayIfWindowBacked()
     }
 
     open func display(_ rect: NSRect) {
         quillDisplayIfWindowBacked()
+    }
+
+    open func bitmapImageRepForCachingDisplay(in rect: NSRect) -> NSBitmapImageRep? {
+        _ = rect
+        return NSBitmapImageRep(data: Data())
+    }
+
+    open func cacheDisplay(in rect: NSRect, to bitmapImageRep: NSBitmapImageRep) {
+        _ = (rect, bitmapImageRep)
+    }
+
+    open func prepareContent(in rect: NSRect) { _ = rect }
+    open func autoscroll(with event: NSEvent) -> Bool {
+        _ = event
+        return false
+    }
+    @discardableResult
+    open func beginDraggingSession(
+        with items: [NSDraggingItem],
+        event: NSEvent,
+        source: NSDraggingSource
+    ) -> NSDraggingSession {
+        _ = (items, event, source)
+        return NSDraggingSession()
     }
 
     open func displayIfNeeded() {
@@ -654,9 +1266,18 @@ open class NSView: NSResponder {
         quillDisplayIfWindowBacked()
     }
 
-    public func setNeedsDisplay(_ rect: NSRect) {
+    open func invalidateIntrinsicContentSize() {
+        needsLayout = true
+        superview?.needsLayout = true
+    }
+
+    open func setNeedsDisplay(_ rect: NSRect) {
         guard rect.size.width > 0, rect.size.height > 0 else { return }
         quillMarkNeedsDisplay()
+    }
+    open func getRectsBeingDrawn(_ rects: UnsafeMutablePointer<UnsafePointer<NSRect>?>?, count: UnsafeMutablePointer<Int>?) {
+        rects?.pointee = nil
+        count?.pointee = 0
     }
     public func convert(_ p: NSPoint, from sourceView: NSView?) -> NSPoint {
         let windowPoint = sourceView?.quillConvertPointToWindowCoordinates(p) ?? p
@@ -682,7 +1303,7 @@ open class NSView: NSResponder {
         )
     }
 
-    public func hitTest(_ p: NSPoint) -> NSView? {
+    open func hitTest(_ p: NSPoint) -> NSView? {
         guard !isHidden, quillBoundsContains(p) else { return nil }
 
         for child in subviews.reversed() {
@@ -695,26 +1316,224 @@ open class NSView: NSResponder {
         return self
     }
 
-    public var topAnchor = NSLayoutYAxisAnchor()
-    public var bottomAnchor = NSLayoutYAxisAnchor()
-    public var leadingAnchor = NSLayoutXAxisAnchor()
-    public var trailingAnchor = NSLayoutXAxisAnchor()
-    public var widthAnchor = NSLayoutDimension()
-    public var heightAnchor = NSLayoutDimension()
-    public var centerXAnchor = NSLayoutXAxisAnchor()
-    public var centerYAnchor = NSLayoutYAxisAnchor()
-    public var firstBaselineAnchor = NSLayoutYAxisAnchor()
-    public var lastBaselineAnchor = NSLayoutYAxisAnchor()
+    // Computed so each anchor is bound to this view + its attribute (the native
+    // layout pass reads that binding). Returning a fresh anchor per access
+    // matches AppKit, where anchors are lightweight value-like handles.
+    public var topAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .top) }
+    public var bottomAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .bottom) }
+    public var leadingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .leading) }
+    public var trailingAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .trailing) }
+    // Absolute left/right. Under the shadow's left-to-right assumption these are
+    // leading/trailing — enough for source-compat with VCs that pin to
+    // leftAnchor/rightAnchor (e.g. WireGuard's ManageTunnels/TunnelDetail).
+    public var leftAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .leading) }
+    public var rightAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .trailing) }
+    public var widthAnchor: NSLayoutDimension { NSLayoutDimension(item: self, attribute: .width) }
+    public var heightAnchor: NSLayoutDimension { NSLayoutDimension(item: self, attribute: .height) }
+    public var centerXAnchor: NSLayoutXAxisAnchor { NSLayoutXAxisAnchor(item: self, attribute: .centerX) }
+    public var centerYAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .centerY) }
+    public var firstBaselineAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .firstBaseline) }
+    public var lastBaselineAnchor: NSLayoutYAxisAnchor { NSLayoutYAxisAnchor(item: self, attribute: .lastBaseline) }
+    public var safeAreaLayoutGuide: NSLayoutGuide { quillSafeAreaLayoutGuide }
+    public var safeAreaInsets: NSEdgeInsets { NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0) }
+
+    public private(set) var layoutGuides: [NSLayoutGuide] = []
+    public func addLayoutGuide(_ guide: NSLayoutGuide) {
+        layoutGuides.append(guide)
+        guide.owningView = self
+    }
+    public func removeLayoutGuide(_ guide: NSLayoutGuide) {
+        layoutGuides.removeAll { $0 === guide }
+        if guide.owningView === self { guide.owningView = nil }
+    }
 
     open func layout() {}
     open func draw(_ rect: NSRect) {}
+    open func resizeSubviews(withOldSize oldSize: NSSize) {
+        _ = oldSize
+        layout()
+    }
+    open func displayLayer() {}
+    open var wantsUpdateLayer: Bool { false }
+    open func updateLayer() {}
+    @MainActor open func makeBackingLayer() -> CALayer { CALayer() }
+    open func animator() -> Self { self }
+    open func rotate(byDegrees angle: CGFloat) {
+        frameCenterRotation += angle
+    }
+    open func replaceSubview(_ oldView: NSView, with newView: NSView) {
+        guard let index = subviews.firstIndex(where: { $0 === oldView }) else {
+            addSubview(newView)
+            return
+        }
+        oldView.removeFromSuperview()
+        insertSubview(newView, at: index)
+    }
+    open var isFlipped: Bool { false }
+    open var canBecomeKeyView: Bool { false }
+    open var needsPanelToBecomeKey: Bool { false }
+    open class var isCompatibleWithResponsiveScrolling: Bool { false }
+    open var visibleRect: NSRect { bounds }
+    open var inLiveResize: Bool { false }
+    open func viewWillStartLiveResize() {}
+    open func viewDidEndLiveResize() {}
+    open func knowsPageRange(_ range: NSRangePointer) -> Bool {
+        _ = range
+        return false
+    }
+    open func viewDidChangeBackingProperties() {}
+    open func performKeyEquivalent(with event: NSEvent) -> Bool {
+        _ = event
+        return false
+    }
+    open func isAccessibilityElement() -> Bool { false }
+    open func isAccessibilityEnabled() -> Bool { true }
+    open func isAccessibilityFocused() -> Bool { false }
+    open func setAccessibilityFocused(_ accessibilityFocused: Bool) {
+        _ = accessibilityFocused
+    }
+    open func accessibilityLabel() -> String? { quillAccessibilityLabel }
+    open func accessibilityParent() -> Any? { superview }
+    open func accessibilityRole() -> NSAccessibility.Role? { nil }
+    open func accessibilityValue() -> Any? { nil }
+    open func setAccessibilityValue(_ accessibilityValue: Any?) {
+        _ = accessibilityValue
+    }
+    open func accessibilityString(for range: NSRange) -> String? {
+        _ = range
+        return nil
+    }
+    open func accessibilitySelectedText() -> String? { nil }
+    open func accessibilitySelectedTextRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    open func accessibilitySelectedTextRanges() -> [NSValue]? { nil }
+    open func accessibilityInsertionPointLineNumber() -> Int { -1 }
+    open func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) {
+        _ = accessibilitySelectedTextRange
+    }
+    open func setAccessibilitySelectedTextRanges(_ accessibilitySelectedTextRanges: [NSValue]?) {
+        _ = accessibilitySelectedTextRanges
+    }
+    open func accessibilityNumberOfCharacters() -> Int { 0 }
+    open func accessibilityRange(forLine line: Int) -> NSRange {
+        _ = line
+        return NSRange(location: NSNotFound, length: 0)
+    }
+    open func accessibilityRange(for point: NSPoint) -> NSRange {
+        _ = point
+        return NSRange(location: NSNotFound, length: 0)
+    }
+    open func accessibilityRange(for index: Int) -> NSRange {
+        _ = index
+        return NSRange(location: NSNotFound, length: 0)
+    }
+    open func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    open func accessibilityLine(for index: Int) -> Int {
+        _ = index
+        return -1
+    }
+    open func accessibilityFrame(for range: NSRange) -> NSRect {
+        _ = range
+        return .zero
+    }
+    open func isMousePoint(_ point: NSPoint, in rect: NSRect) -> Bool {
+        rect.contains(point)
+    }
+    open var wantsDefaultClipping: Bool { true }
+    open var autoresizesSubviews: Bool = true
+    public enum LayerContentsRedrawPolicy: Int, Sendable {
+        case never, onSetNeedsDisplay, duringViewResize, beforeViewResize, crossfade
+    }
+    open var layerContentsRedrawPolicy: LayerContentsRedrawPolicy = .never
+    open var acceptsTouchEvents: Bool = false
+    open func addGestureRecognizer(_ gestureRecognizer: NSGestureRecognizer) {
+        gestureRecognizers.append(gestureRecognizer)
+        gestureRecognizer.view = self
+    }
+    open func removeGestureRecognizer(_ gestureRecognizer: NSGestureRecognizer) {
+        gestureRecognizers.removeAll { $0 === gestureRecognizer }
+        if gestureRecognizer.view === self {
+            gestureRecognizer.view = nil
+        }
+    }
+    public struct TouchTypeMask: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let direct = TouchTypeMask(rawValue: 1 << 0)
+        public static let indirect = TouchTypeMask(rawValue: 1 << 1)
+    }
+    open var allowedTouchTypes: TouchTypeMask = []
+
+    /// AppKit intrinsic content size. Default: no intrinsic size on either axis;
+    /// content views (labels, buttons) and custom rows override this. A native
+    /// backend may later compute it from the widget's measured size.
+    open var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+    /// Sentinel meaning "no intrinsic size for this axis" (AppKit's value).
+    public static let noIntrinsicMetric: CGFloat = -1
+
+    /// Called when a recycled view (e.g. an NSTableView cell) is reused.
+    open func prepareForReuse() {}
     open func viewWillDraw() {}
+
+    /// Auto Layout content priorities. Captured for the native layout pass;
+    /// currently no-ops (the solver treats required constraints as
+    /// authoritative — feeding hugging/compression in is a fidelity refinement).
+    open func setContentHuggingPriority(_ priority: NSLayoutConstraint.Priority, for orientation: NSLayoutConstraint.Orientation) {}
+    open func setContentCompressionResistancePriority(_ priority: NSLayoutConstraint.Priority, for orientation: NSLayoutConstraint.Orientation) {}
+    open func addConstraint(_ constraint: NSLayoutConstraint) {
+        constraints.append(constraint)
+        constraint.isActive = true
+    }
+    open func removeConstraint(_ constraint: NSLayoutConstraint) {
+        constraints.removeAll { $0 === constraint }
+        constraint.isActive = false
+    }
+    open func addConstraints(_ constraints: [NSLayoutConstraint]) {
+        for constraint in constraints { addConstraint(constraint) }
+    }
+    open func removeConstraints(_ constraints: [NSLayoutConstraint]) {
+        for constraint in constraints { removeConstraint(constraint) }
+    }
+    public typealias ToolTipTag = Int
+    open func addToolTip(_ rect: NSRect, owner: NSViewToolTipOwner, userData data: UnsafeMutableRawPointer?) -> ToolTipTag {
+        _ = (rect, owner, data)
+        let tag = nextToolTipTag
+        nextToolTipTag += 1
+        return tag
+    }
+    open func removeToolTip(_ tag: ToolTipTag) { _ = tag }
+    open func removeAllToolTips() {}
+    open func registerForDraggedTypes(_ types: [NSPasteboard.PasteboardType]) { _ = types }
+    open func unregisterDraggedTypes() {}
     open func viewWillMove(toWindow: NSWindow?) {}
     open func viewDidMoveToWindow() {}
     open func viewWillMove(toSuperview: NSView?) {}
     open func viewDidMoveToSuperview() {}
+    open func viewDidHide() {}
+    open func viewDidUnhide() {}
     open func updateTrackingAreas() {}
     open func resetCursorRects() {}
+    public func addCursorRect(_ rect: NSRect, cursor: NSCursor) {
+        guard rect.size.width > 0, rect.size.height > 0 else { return }
+        quillCursorRectStorage.append(QuillCursorRect(rect: rect, cursor: cursor))
+    }
+    public func discardCursorRects() {
+        quillCursorRectStorage.removeAll()
+    }
+    public var quillCursorRects: [QuillCursorRect] {
+        quillCursorRectStorage
+    }
+    public func quillCursor(at point: NSPoint) -> NSCursor? {
+        for entry in quillCursorRectStorage.reversed() {
+            if isMousePoint(point, in: entry.rect) {
+                return entry.cursor
+            }
+        }
+        return nil
+    }
+    open func didAddSubview(_ subview: NSView) { _ = subview }
+    open func willRemoveSubview(_ subview: NSView) { _ = subview }
 
     public func addTrackingArea(_ a: NSTrackingArea) {
         guard !trackingAreas.contains(where: { $0 === a }) else { return }
@@ -750,11 +1569,19 @@ open class NSView: NSResponder {
         child.superview = self
         child.quillMoveWindowRecursively(newWindow)
         quillMarkNeedsDisplay()
+        didAddSubview(child)
 
         child.viewDidMoveToSuperview()
     }
 
+    /// Toolkit hook: a GTK (or other) backing installs this to translate
+    /// needsDisplay/setNeedsDisplay into a widget invalidation
+    /// (gtk_widget_queue_draw). Fired on every mark, including propagated
+    /// child marks.
+    public var quillDisplayInvalidationHandler: (() -> Void)?
+
     private func quillMarkNeedsDisplay() {
+        quillDisplayInvalidationHandler?()
         guard window != nil else {
             quillNeedsDisplay = false
             return
@@ -888,6 +1715,14 @@ open class NSView: NSResponder {
     }
 }
 
+// @MainActor: constructs NSView (isolated via NSResponder). Lowering-generated
+// callers run on the main thread by AppKit contract.
+@MainActor
+public func QuillInstantiateView<T: NSView>(_ viewType: T.Type, frame: NSRect) -> T {
+    _ = viewType
+    return NSView(frame: frame) as! T
+}
+
 open class NSTrackingArea: NSObject, @unchecked Sendable {
     public struct Options: OptionSet, Sendable {
         public let rawValue: Int
@@ -901,6 +1736,7 @@ open class NSTrackingArea: NSObject, @unchecked Sendable {
         public static let activeWhenFirstResponder = Options(rawValue: 1 << 6)
         public static let inVisibleRect = Options(rawValue: 1 << 7)
         public static let assumeInside = Options(rawValue: 1 << 8)
+        public static let enabledDuringMouseDrag = Options(rawValue: 1 << 9)
     }
     public let rect: NSRect
     public let options: Options
@@ -916,15 +1752,34 @@ open class NSTrackingArea: NSObject, @unchecked Sendable {
 }
 
 @MainActor open class NSViewController: NSResponder {
+    /// The VC that presented this one (set on present; read as
+    /// `presentingViewController?.dismiss(self)`). Compile stub: nil unless set.
+    public weak var presentingViewController: NSViewController?
     private var quillView: NSView = NSView()
+    /// True once the view has been loaded (loadView has run). AppKit-faithful:
+    /// accessing `.view` lazily loads it. Needed for rendering — a VC that builds
+    /// its tree in `loadView()` (e.g. WireGuard's ButtonedDetailViewController)
+    /// must have loadView run before its view can be laid out + drawn.
+    public private(set) var isViewLoaded: Bool = false
+    /// Load the view if it hasn't been yet: run `loadView()` then `viewDidLoad()`,
+    /// matching AppKit's lazy `.view`. `isViewLoaded` is set BEFORE `loadView()`
+    /// so a loadView body that assigns `self.view` (the setter) doesn't recurse.
+    public func loadViewIfNeeded() {
+        guard !isViewLoaded else { return }
+        isViewLoaded = true
+        loadView()
+        viewDidLoad()
+    }
     public var view: NSView {
         get {
+            loadViewIfNeeded()
             if quillView.quillExplicitNextResponder == nil {
                 quillView.nextResponder = self
             }
             return quillView
         }
         set {
+            isViewLoaded = true
             if quillView.nextResponder === self {
                 quillView.nextResponder = nil
             }
@@ -939,18 +1794,34 @@ open class NSTrackingArea: NSObject, @unchecked Sendable {
     public var preferredContentSize: NSSize = .zero
     public var preferredMinimumSize: NSSize = .zero
     public var preferredMaximumSize: NSSize = .zero
-    public override init() { super.init() }
+    // Designated init matches AppKit (init(nibName:bundle:) / init?(coder:)).
+    // `nonisolated` so the (nonisolated, overriding NSResponder.init()) convenience
+    // init below can delegate to it, and so subclasses' inits can call it from any
+    // isolation. Only touches default-initialized stored properties + super.init().
+    nonisolated public init(nibName: String?, bundle: Bundle?) { super.init() }
+    // Convenience so a subclass's `init()` needs no `override` (issue #231; same
+    // model as NSView). `override` because it overrides NSResponder's init().
+    nonisolated public override convenience init() { self.init(nibName: nil, bundle: nil) }
     open func viewDidLoad() {}
     open func viewWillAppear() {}
     open func viewDidAppear() {}
     open func viewWillDisappear() {}
     open func viewDidDisappear() {}
+    open func viewWillLayout() {}
     open func loadView() {}
     public func addChild(_ c: NSViewController) {
         guard !children.contains(where: { $0 === c }) else { return }
         c.removeFromParent()
         children.append(c)
         c.parent = self
+    }
+
+    public func removeChild(at index: Int) {
+        guard children.indices.contains(index) else { return }
+        let child = children.remove(at: index)
+        if child.parent === self {
+            child.parent = nil
+        }
     }
 
     public func removeFromParent() {
@@ -961,6 +1832,20 @@ open class NSTrackingArea: NSObject, @unchecked Sendable {
     public func presentAsSheet(_ vc: NSViewController) {}
     public func presentAsModalWindow(_ vc: NSViewController) {}
     public func dismiss(_ sender: Any?) {}
+    @discardableResult
+    open func presentError(_ error: any Error) -> Bool {
+        _ = error
+        return false
+    }
+    open func presentError(
+        _ error: any Error,
+        modalFor window: NSWindow,
+        delegate: Any?,
+        didPresent: Selector?,
+        contextInfo: UnsafeMutableRawPointer?
+    ) {
+        _ = (error, window, delegate, didPresent, contextInfo)
+    }
 }
 
 open class NSWindowController: NSResponder {
@@ -971,13 +1856,27 @@ open class NSWindowController: NSResponder {
     }
     public weak var document: NSDocument?
     public var contentViewController: NSViewController?
+    public private(set) var isDocumentEdited: Bool = false
     public init(window: NSWindow?) {
         super.init()
         self.window = window
         quillUpdateWindowControllerLink(from: nil)
     }
-    public func showWindow(_ sender: Any?) { window?.makeKeyAndOrderFront(sender) }
-    public func close() { window?.close() }
+    public override convenience init() {
+        self.init(window: nil)
+    }
+    open func showWindow(_ sender: Any?) { window?.makeKeyAndOrderFront(sender) }
+    open func close() { window?.close() }
+    open func newWindowForTab(_ sender: Any?) { _ = sender }
+    open func setDocumentEdited(_ flag: Bool) {
+        isDocumentEdited = flag
+        window?.isDocumentEdited = flag
+        document?.quillSetDocumentEdited(flag)
+    }
+    open func synchronizeWindowTitleWithDocumentName() {
+        guard let window, let document else { return }
+        window.title = document.displayName
+    }
     public var shouldCascadeWindows: Bool = true
     public var windowFrameAutosaveName: String = ""
 
@@ -995,7 +1894,27 @@ open class NSWindowController: NSResponder {
     }
 }
 
-@MainActor public protocol NSWindowDelegate: AnyObject {
+open class NSStoryboard: NSObject, @unchecked Sendable {
+    public typealias Name = String
+    public typealias SceneIdentifier = String
+
+    public let name: Name
+    public let bundle: Bundle?
+
+    public init(name: Name, bundle: Bundle?) {
+        self.name = name
+        self.bundle = bundle
+        super.init()
+    }
+
+    open func instantiateController(withIdentifier identifier: SceneIdentifier) -> Any {
+        let window = NSWindow()
+        window.title = identifier
+        return NSWindowController(window: window)
+    }
+}
+
+@preconcurrency @MainActor public protocol NSWindowDelegate: AnyObject {
     func windowWillClose(_ notification: Notification)
     func windowDidBecomeKey(_ notification: Notification)
     func windowDidResignKey(_ notification: Notification)
@@ -1018,6 +1937,15 @@ public extension NSWindowDelegate {
 }
 
 open class NSWindow: NSResponder {
+    public static let willCloseNotification = Notification.Name("NSWindowWillCloseNotification")
+    public static let didBecomeMainNotification = Notification.Name("NSWindowDidBecomeMainNotification")
+    public static let didEnterFullScreenNotification = Notification.Name("NSWindowDidEnterFullScreenNotification")
+    public static let willExitFullScreenNotification = Notification.Name("NSWindowWillExitFullScreenNotification")
+
+    /// `NSWindow.FrameAutosaveName` (= String) — the type passed to
+    /// `setFrameAutosaveName(_:)`. WireGuard's LogViewController builds one
+    /// (`NSWindow.FrameAutosaveName("LogWindow")`) to persist window geometry.
+    public typealias FrameAutosaveName = String
     public struct StyleMask: OptionSet, Sendable {
         public let rawValue: UInt
         public init(rawValue: UInt) { self.rawValue = rawValue }
@@ -1033,6 +1961,7 @@ open class NSWindow: NSResponder {
         public static let utilityWindow = StyleMask(rawValue: 1 << 4)
         public static let docModalWindow = StyleMask(rawValue: 1 << 6)
         public static let nonactivatingPanel = StyleMask(rawValue: 1 << 7)
+        public static let fullScreen = StyleMask(rawValue: 1 << 14)
     }
 
     public enum BackingStoreType: UInt, Sendable {
@@ -1048,6 +1977,37 @@ open class NSWindow: NSResponder {
     // `NSWindow.allowsAutomaticWindowTabbing = false`. No-op on
     // Linux but stored so reads round-trip.
     public static var allowsAutomaticWindowTabbing: Bool = true
+    public static let didMoveNotification = Notification.Name("NSWindowDidMoveNotification")
+    public static let didResizeNotification = Notification.Name("NSWindowDidResizeNotification")
+    public static let didBecomeKeyNotification = Notification.Name("NSWindowDidBecomeKeyNotification")
+    public static let didResignKeyNotification = Notification.Name("NSWindowDidResignKeyNotification")
+    public static let didExitFullScreenNotification = Notification.Name("NSWindowDidExitFullScreenNotification")
+    public static let didChangeOcclusionStateNotification = Notification.Name("NSWindowDidChangeOcclusionStateNotification")
+    open class func windowNumber(at point: NSPoint, belowWindowWithWindowNumber windowNumber: Int) -> Int {
+        _ = (point, windowNumber)
+        return 0
+    }
+
+    public var menu: NSMenu?
+    public var accessibilityIdentifier: String?
+    public var accessibilityDocument: String?
+    public var accessibilityTitle: String?
+    public var isDocumentEdited: Bool = false
+
+    open func setAccessibilityIdentifier(_ identifier: String?) {
+        accessibilityIdentifier = identifier
+    }
+
+    open func setAccessibilityDocument(_ document: String?) {
+        accessibilityDocument = document
+    }
+
+    open func setAccessibilityTitle(_ title: String?) {
+        accessibilityTitle = title
+    }
+
+    public func convertPoint(fromScreen point: NSPoint) -> NSPoint { point }
+    public func convertPoint(toScreen point: NSPoint) -> NSPoint { point }
 
     public struct CollectionBehavior: OptionSet, Sendable {
         public let rawValue: UInt
@@ -1066,6 +2026,12 @@ open class NSWindow: NSResponder {
         public static let fullScreenDisallowsTiling = CollectionBehavior(rawValue: 1 << 12)
     }
 
+    public struct OcclusionState: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let visible = OcclusionState(rawValue: 1 << 1)
+    }
+
     public var frame: NSRect = .zero
     public var title: String = ""
     public var subtitle: String = ""
@@ -1078,29 +2044,40 @@ open class NSWindow: NSResponder {
         }
     }
     public var contentViewController: NSViewController?
+    /// The sheet currently presented on this window, if any (WireGuard's AppDelegate.quit
+    /// checks it before terminating). Compile-stub: nil until sheets are modelled.
+    public var attachedSheet: NSWindow?
     public weak var windowController: NSWindowController?
     public weak var delegate: NSWindowDelegate?
     public var styleMask: StyleMask = []
     public var collectionBehavior: CollectionBehavior = .default
     public var titleVisibility: TitleVisibility = .visible
+    public var titlebarSeparatorStyle: NSTitlebarSeparatorStyle = .automatic
     public var titlebarAppearsTransparent: Bool = false
     public var isOpaque: Bool = true
     public var backgroundColor: NSColor = NSColor()
     public var hasShadow: Bool = true
     public var isMovable: Bool = true
     public var isMovableByWindowBackground: Bool = false
+    public var isExcludedFromWindowsMenu: Bool = false
+    public var hidesOnDeactivate: Bool = false
     public var isReleasedWhenClosed: Bool = true
+    /// When true, the window is transparent to mouse events (WireGuard toggles this
+    /// on the edit sheet during save). Compile-stub.
+    public var ignoresMouseEvents: Bool = false
     public var isVisible: Bool = false
     public var isMiniaturized: Bool = false
     public var isZoomed: Bool = false
     public var isKeyWindow: Bool = false
     public var isMainWindow: Bool = false
-    public var canBecomeKey: Bool = true
-    public var canBecomeMain: Bool = true
+    open var canBecomeKey: Bool { true }
+    open var canBecomeMain: Bool { true }
+    open var acceptsMouseMovedEvents: Bool = false
     public var level: Level = .normal
     public var alphaValue: CGFloat = 1
     public var animationBehavior: AnimationBehavior = .default
     public var toolbar: NSToolbar?
+    public var touchBar: NSTouchBar?
     public var toolbarStyle: ToolbarStyle = .automatic
     public var contentMinSize: NSSize = .zero
     public var contentMaxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -1110,15 +2087,21 @@ open class NSWindow: NSResponder {
     public var contentAspectRatio: NSSize = .zero
     public var contentResizeIncrements: NSSize = .zero
     public var frameAutosaveName: String = ""
+    public var currentEvent: NSEvent? { NSApp.currentEvent }
     public var identifier: NSUserInterfaceItemIdentifier?
     public var firstResponder: NSResponder?
     public var screen: NSScreen? { .main }
+    open var windowNumber: Int { 0 }
+    open var backingScaleFactor: CGFloat { screen?.backingScaleFactor ?? 1 }
+    open var mouseLocationOutsideOfEventStream: NSPoint { NSEvent.mouseLocation }
+    open var graphicsContext: Any? { nil }
+    open var occlusionState: OcclusionState { .visible }
     public var representedURL: URL?
     public var appearance: NSAppearance?
     public var effectiveAppearance: NSAppearance = NSAppearance()
-    public var standardWindowButton: ((WindowButton) -> NSButton?)?
     public var tabbingMode: TabbingMode = .automatic
     public var tabbingIdentifier: String = ""
+    private var standardWindowButtons: [WindowButton: NSButton] = [:]
     private var childWindowStorage: [NSWindow] = []
     private var tabbedWindowStorage: [NSWindow] = []
     private weak var tabbedWindowParentStorage: NSWindow?
@@ -1149,44 +2132,92 @@ open class NSWindow: NSResponder {
     public enum WindowButton: Int, Sendable {
         case closeButton, miniaturizeButton, zoomButton, toolbarButton, documentIconButton, documentVersionsButton
     }
+    public typealias ButtonType = WindowButton
 
     public enum TabbingMode: Int, Sendable {
         case automatic, preferred, disallowed
     }
 
-    public override init() {
+    // nonisolated (overrides NSResponder's nonisolated init). The contentView
+    // back-pointer wiring is isolated work — hop via assumeIsolated, sound by
+    // the AppKit contract (windows are constructed on the main thread; the GTK
+    // main loop IS the main thread).
+    nonisolated public override init() {
         super.init()
-        contentView?.quillSetWindowRecursively(self)
+        MainActor.assumeIsolated {
+            contentView?.quillSetWindowRecursively(self)
+        }
     }
 
-    public init(contentRect: NSRect, styleMask: StyleMask, backing: BackingStoreType, defer: Bool) {
+    nonisolated public init(contentRect: NSRect, styleMask: StyleMask, backing: BackingStoreType, defer: Bool) {
         super.init()
         self.frame = contentRect
         self.styleMask = styleMask
-        contentView?.quillSetWindowRecursively(self)
+        MainActor.assumeIsolated {
+            contentView?.quillSetWindowRecursively(self)
+        }
     }
 
-    public func makeKeyAndOrderFront(_ sender: Any?) { isVisible = true; isKeyWindow = true }
-    public func makeKey() { isKeyWindow = true }
-    public func makeMain() { isMainWindow = true }
-    public func orderFront(_ sender: Any?) { isVisible = true }
-    public func orderOut(_ sender: Any?) { isVisible = false }
-    public func close() { isVisible = false }
-    public func performClose(_ sender: Any?) { close() }
-    public func miniaturize(_ sender: Any?) { isMiniaturized = true }
-    public func deminiaturize(_ sender: Any?) { isMiniaturized = false }
-    public func zoom(_ sender: Any?) { isZoomed.toggle() }
-    public func toggleFullScreen(_ sender: Any?) {}
-    public func setFrame(_ rect: NSRect, display: Bool) { self.frame = rect }
-    public func setFrame(_ rect: NSRect, display: Bool, animate: Bool) { self.frame = rect }
-    public func setFrameOrigin(_ p: NSPoint) { self.frame.origin = p }
+    public convenience init(contentRect: NSRect, styleMask: StyleMask, backing: BackingStoreType, defer: Bool, screen: NSScreen?) {
+        self.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: `defer`)
+        _ = screen
+    }
+
+    open func standardWindowButton(_ button: WindowButton) -> NSButton? {
+        if let existing = standardWindowButtons[button] {
+            return existing
+        }
+        let created = NSButton()
+        standardWindowButtons[button] = created
+        return created
+    }
+
+    /// Window hosting a view controller (WireGuard's AppDelegate manage-tunnels window).
+    public convenience init(contentViewController: NSViewController) {
+        self.init(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
+        self.contentViewController = contentViewController
+    }
+
+    open func makeKeyAndOrderFront(_ sender: Any?) { isVisible = true; isKeyWindow = true }
+    open func makeKey() { isKeyWindow = true }
+    open func makeMain() { isMainWindow = true }
+    open func orderFront(_ sender: Any?) { isVisible = true }
+    open func orderFrontRegardless() { isVisible = true }
+    open func orderOut(_ sender: Any?) { isVisible = false }
+    open func close() { isVisible = false }
+    open func performClose(_ sender: Any?) { close() }
+    open func miniaturize(_ sender: Any?) { isMiniaturized = true }
+    open func deminiaturize(_ sender: Any?) { isMiniaturized = false }
+    open func zoom(_ sender: Any?) { isZoomed.toggle() }
+    open func toggleFullScreen(_ sender: Any?) {}
+    open func setFrame(_ rect: NSRect, display: Bool) { self.frame = rect }
+    open func setFrame(_ rect: NSRect, display: Bool, animate: Bool) { self.frame = rect }
+    open func setFrameOrigin(_ p: NSPoint) { self.frame.origin = p }
     public func setFrameTopLeftPoint(_ p: NSPoint) { self.frame.origin = p }
     public func center() {}
     public func setContentSize(_ s: NSSize) { contentView?.frame.size = s }
-    public func setIsVisible(_ v: Bool) { isVisible = v }
+    public var isOnActiveSpace: Bool { true }
+    open func animator() -> Self { self }
+    open func convertToScreen(_ rect: NSRect) -> NSRect {
+        NSRect(
+            x: frame.origin.x + rect.origin.x,
+            y: frame.origin.y + rect.origin.y,
+            width: rect.size.width,
+            height: rect.size.height
+        )
+    }
+    open func convertFromScreen(_ rect: NSRect) -> NSRect {
+        NSRect(
+            x: rect.origin.x - frame.origin.x,
+            y: rect.origin.y - frame.origin.y,
+            width: rect.size.width,
+            height: rect.size.height
+        )
+    }
+    open func setIsVisible(_ v: Bool) { isVisible = v }
     public func setIsMiniaturized(_ v: Bool) { isMiniaturized = v }
     public func setIsZoomed(_ v: Bool) { isZoomed = v }
-    public func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    open func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         if firstResponder === responder { return true }
         if let responder, !responder.acceptsFirstResponder { return false }
         if let current = firstResponder, !current.resignFirstResponder() { return false }
@@ -1194,8 +2225,24 @@ open class NSWindow: NSResponder {
         firstResponder = responder
         return true
     }
+    open func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        _ = (createFlag, object)
+        return createFlag ? NSTextView() : nil
+    }
     public func performMiniaturize(_ sender: Any?) {}
     public func performZoom(_ sender: Any?) {}
+    open func performKeyEquivalent(with event: NSEvent) -> Bool {
+        _ = event
+        return false
+    }
+    open func sendEvent(_ event: NSEvent) {
+        event.window = self
+    }
+    open func layoutIfNeeded() {
+        contentView?.layoutSubtreeIfNeeded()
+    }
+    open func updateConstraintsIfNeeded() {}
+    open func makeTouchBar() -> NSTouchBar? { nil }
     public func setFrameAutosaveName(_ name: String) -> Bool { frameAutosaveName = name; return true }
     public func saveFrame(usingName: String) {}
     public func setFrameUsingName(_ name: String) -> Bool { false }
@@ -1296,16 +2343,65 @@ open class NSPanel: NSWindow {
     public var worksWhenModal: Bool = false
 }
 
+// MARK: - NSTouchBar
+
+open class NSTouchBar: NSObject, @unchecked Sendable {
+    public weak var delegate: NSTouchBarDelegate?
+    public var defaultItemIdentifiers: [NSTouchBarItem.Identifier] = []
+    public var customizationIdentifier: String?
+    public override init() {}
+}
+
+@preconcurrency @MainActor
+public protocol NSTouchBarDelegate: AnyObject {
+    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem?
+}
+
+public extension NSTouchBarDelegate {
+    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
+        _ = (touchBar, identifier)
+        return nil
+    }
+}
+
+open class NSTouchBarItem: NSObject, @unchecked Sendable {
+    public struct Identifier: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral {
+        public let rawValue: String
+        public init(_ rawValue: String) { self.rawValue = rawValue }
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public init(stringLiteral value: String) { self.rawValue = value }
+        public static let flexibleSpace = Identifier("NSTouchBarItemIdentifierFlexibleSpace")
+        public static let fixedSpaceSmall = Identifier("NSTouchBarItemIdentifierFixedSpaceSmall")
+        public static let fixedSpaceLarge = Identifier("NSTouchBarItemIdentifierFixedSpaceLarge")
+    }
+
+    public let identifier: Identifier
+    public var customizationLabel: String = ""
+
+    public init(identifier: Identifier) {
+        self.identifier = identifier
+        super.init()
+    }
+}
+
+open class NSCustomTouchBarItem: NSTouchBarItem, @unchecked Sendable {
+    public var view: NSView?
+}
+
 // MARK: - NSApplication
 
-// Drop `@MainActor` from the Linux NSApplication stub. Real
-// AppKit's NSApplication has main-actor isolation, but our
-// Linux stub is just compile-time scaffolding — generated
-// Enchanted source reads `NSApp.currentEvent` from nonisolated
-// SwiftUI closures, which the unannotated class allows without
-// the `nonisolated(unsafe)` patchwork that broke the init().
+// NSApplication inherits @MainActor through NSResponder (EPIC #512), matching
+// Apple. The old "drop @MainActor" workaround (generated Enchanted source read
+// `NSApp.currentEvent` from nonisolated SwiftUI closures) is obsolete: with
+// SwiftOpenUI.View now @MainActor, closures formed inside `body` inherit
+// main-actor isolation, so those reads type-check without patchwork.
+// @unchecked Sendable is retained (pre-existing; Apple's NSApplication is not
+// Sendable, but removing it would break existing cross-module storage and it
+// is inert under -strict-concurrency=minimal).
 open class NSApplication: NSResponder, @unchecked Sendable {
-    public static let shared = NSApplication()
+    public static let didBecomeActiveNotification = Notification.Name("NSApplicationDidBecomeActiveNotification")
+    public static let didResignActiveNotification = Notification.Name("NSApplicationDidResignActiveNotification")
+    nonisolated(unsafe) public static let shared = NSApplication()
     public weak var delegate: NSApplicationDelegate?
     public var mainMenu: NSMenu?
     public var windows: [NSWindow] = []
@@ -1314,10 +2410,15 @@ open class NSApplication: NSResponder, @unchecked Sendable {
     public var orderedWindows: [NSWindow] = []
     public var orderedDocuments: [NSDocument] = []
     public var isActive: Bool = false
-    public var activationPolicy: ActivationPolicy = .regular
+    private var _activationPolicy: ActivationPolicy = .regular
+    public var applicationIconImage: NSImage = NSImage(size: NSSize(width: 32, height: 32))
     public var dockTile: NSDockTile = NSDockTile()
     public var presentationOptions: PresentationOptions = []
     public var currentEvent: NSEvent?
+    public var appearance: NSAppearance?
+    public var effectiveAppearance: NSAppearance {
+        appearance ?? NSAppearance.current ?? NSAppearance()
+    }
 
     public enum ActivationPolicy: Int, Sendable {
         case regular, accessory, prohibited
@@ -1342,7 +2443,21 @@ open class NSApplication: NSResponder, @unchecked Sendable {
         public static let alertThirdButtonReturn = ModalResponse(rawValue: 1002)
     }
 
-    public func setActivationPolicy(_ p: ActivationPolicy) -> Bool { activationPolicy = p; return true }
+    public func setActivationPolicy(_ p: ActivationPolicy) -> Bool { _activationPolicy = p; return true }
+    /// Current activation policy (macOS is a method, not a property). WireGuard's
+    /// AppDelegate calls `NSApp.activationPolicy()` to toggle dock-icon visibility.
+    public func activationPolicy() -> ActivationPolicy { _activationPolicy }
+    /// Standard About panel (WireGuard's AppDelegate.aboutClicked). Compile-stub.
+    public struct AboutPanelOptionKey: Hashable, RawRepresentable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let applicationName = AboutPanelOptionKey(rawValue: "ApplicationName")
+        public static let applicationIcon = AboutPanelOptionKey(rawValue: "ApplicationIcon")
+        public static let applicationVersion = AboutPanelOptionKey(rawValue: "ApplicationVersion")
+        public static let version = AboutPanelOptionKey(rawValue: "Version")
+        public static let credits = AboutPanelOptionKey(rawValue: "Credits")
+    }
+    public func orderFrontStandardAboutPanel(options: [AboutPanelOptionKey: Any] = [:]) {}
     public func activate(ignoringOtherApps: Bool = false) { isActive = true }
     public func activate() { isActive = true }
     public func deactivate() { isActive = false }
@@ -1391,6 +2506,13 @@ open class NSApplication: NSResponder, @unchecked Sendable {
             sheet.isVisible = false
         }
     }
+    public func target(forAction action: Selector) -> Any? {
+        target(forAction: action, to: nil, from: nil)
+    }
+    public func target(forAction action: Selector, to target: Any?, from sender: Any?) -> Any? {
+        _ = (action, sender)
+        return target ?? keyWindow ?? mainWindow
+    }
     public func sendAction(_ a: Selector, to target: Any?, from sender: Any?) -> Bool {
         target != nil
     }
@@ -1411,33 +2533,55 @@ open class NSApplication: NSResponder, @unchecked Sendable {
         let responder = eventWindow?.firstResponder ?? eventWindow?.contentView ?? eventWindow ?? self
 
         switch event.type {
-        case .leftMouseDown, .rightMouseDown:
+        case .leftMouseDown:
             responder.mouseDown(with: event)
-        case .leftMouseUp, .rightMouseUp:
+        case .rightMouseDown:
+            responder.rightMouseDown(with: event)
+        case .otherMouseDown:
+            responder.otherMouseDown(with: event)
+        case .leftMouseUp:
             responder.mouseUp(with: event)
-        case .leftMouseDragged, .rightMouseDragged:
+        case .rightMouseUp:
+            responder.rightMouseUp(with: event)
+        case .otherMouseUp:
+            responder.otherMouseUp(with: event)
+        case .leftMouseDragged:
             responder.mouseDragged(with: event)
+        case .rightMouseDragged:
+            responder.rightMouseDragged(with: event)
+        case .otherMouseDragged:
+            responder.otherMouseDragged(with: event)
         case .mouseMoved:
             responder.mouseMoved(with: event)
         case .keyDown:
-            responder.keyDown(with: event)
+            // keyDown is @MainActor (key events are main-thread); the event pump
+            // dispatches on the main thread, so assume isolation for this one call.
+            MainActor.assumeIsolated { responder.keyDown(with: event) }
         case .keyUp:
             responder.keyUp(with: event)
         case .flagsChanged:
             responder.flagsChanged(with: event)
         case .scrollWheel:
             responder.scrollWheel(with: event)
-        case .mouseEntered, .mouseExited, .appKitDefined, .systemDefined,
-             .applicationDefined, .periodic, .cursorUpdate:
+        case .mouseEntered:
+            responder.mouseEntered(with: event)
+        case .mouseExited:
+            responder.mouseExited(with: event)
+        case .cursorUpdate:
+            responder.cursorUpdate(with: event)
+        case .magnify:
+            responder.magnify(with: event)
+        case .smartMagnify:
+            responder.smartMagnify(with: event)
+        case .appKitDefined, .systemDefined, .applicationDefined, .periodic:
             break
         }
     }
 }
 
-// Top-level globals. NSApplication itself is no longer
-// `@MainActor` (see comment above) so the accessor doesn't
-// need any isolation override.
-public var NSApp: NSApplication { NSApplication.shared }
+// Top-level global. Kept nonisolated so property wrappers and other generated
+// app scaffolding can read NSApp from contexts Swift treats as nonisolated.
+nonisolated(unsafe) public var NSApp: NSApplication { NSApplication.shared }
 
 open class NSDockTile: NSObject, @unchecked Sendable {
     public var badgeLabel: String?
@@ -1446,7 +2590,7 @@ open class NSDockTile: NSObject, @unchecked Sendable {
     public func display() {}
 }
 
-@MainActor public protocol NSApplicationDelegate: AnyObject {
+@preconcurrency @MainActor public protocol NSApplicationDelegate: AnyObject {
     func applicationDidFinishLaunching(_ notification: Notification)
     func applicationWillTerminate(_ notification: Notification)
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool
@@ -1456,6 +2600,7 @@ open class NSDockTile: NSObject, @unchecked Sendable {
 }
 
 public extension NSApplicationDelegate {
+    static func main() {}
     func applicationDidFinishLaunching(_ notification: Notification) {}
     func applicationWillTerminate(_ notification: Notification) {}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -1467,6 +2612,8 @@ public extension NSApplicationDelegate {
 // MARK: - NSEvent
 
 open class NSEvent: NSObject, @unchecked Sendable {
+    public static var doubleClickInterval: TimeInterval = 0.5
+
     public struct ModifierFlags: OptionSet, Sendable {
         public let rawValue: UInt
         public init(rawValue: UInt) { self.rawValue = rawValue }
@@ -1480,13 +2627,31 @@ open class NSEvent: NSObject, @unchecked Sendable {
         public static let function = ModifierFlags(rawValue: 1 << 23)
         public static let deviceIndependentFlagsMask = ModifierFlags(rawValue: 0xffff_0000)
     }
+    /// Mirrors `NSEvent.SpecialKey` (the subset apps check, e.g. WireGuard's
+    /// `event.specialKey == .delete`). Apple models it as a struct.
+    public struct SpecialKey: Equatable, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let delete = SpecialKey(rawValue: 0x7f)
+        public static let backspace = SpecialKey(rawValue: 8)
+        public static let carriageReturn = SpecialKey(rawValue: 13)
+        public static let enter = SpecialKey(rawValue: 3)
+        public static let tab = SpecialKey(rawValue: 9)
+        public var unicodeScalar: Unicode.Scalar {
+            Unicode.Scalar(rawValue) ?? "\u{0}"
+        }
+    }
+    /// The special key for this event, or nil. Compile-only stub on Linux (no
+    /// real key events); a runtime layer would compute it from the key code.
+    public var specialKey: SpecialKey? { nil }
     public enum EventType: UInt, Sendable {
         case leftMouseDown = 1, leftMouseUp = 2, rightMouseDown = 3, rightMouseUp = 4
         case mouseMoved = 5, leftMouseDragged = 6, rightMouseDragged = 7
         case mouseEntered = 8, mouseExited = 9
         case keyDown = 10, keyUp = 11, flagsChanged = 12
         case appKitDefined = 13, systemDefined = 14, applicationDefined = 15, periodic = 16
-        case cursorUpdate = 17, scrollWheel = 22
+        case cursorUpdate = 17, scrollWheel = 22, magnify = 30, smartMagnify = 32
+        case otherMouseDown = 25, otherMouseUp = 26, otherMouseDragged = 27
     }
     public struct EventTypeMask: OptionSet, Sendable {
         public let rawValue: UInt64
@@ -1499,9 +2664,12 @@ open class NSEvent: NSObject, @unchecked Sendable {
         public static let leftMouseUp = mask(.leftMouseUp)
         public static let rightMouseDown = mask(.rightMouseDown)
         public static let rightMouseUp = mask(.rightMouseUp)
+        public static let otherMouseDown = mask(.otherMouseDown)
+        public static let otherMouseUp = mask(.otherMouseUp)
         public static let mouseMoved = mask(.mouseMoved)
         public static let leftMouseDragged = mask(.leftMouseDragged)
         public static let rightMouseDragged = mask(.rightMouseDragged)
+        public static let otherMouseDragged = mask(.otherMouseDragged)
         public static let mouseEntered = mask(.mouseEntered)
         public static let mouseExited = mask(.mouseExited)
         public static let keyDown = mask(.keyDown)
@@ -1513,6 +2681,8 @@ open class NSEvent: NSObject, @unchecked Sendable {
         public static let periodic = mask(.periodic)
         public static let cursorUpdate = mask(.cursorUpdate)
         public static let scrollWheel = mask(.scrollWheel)
+        public static let magnify = mask(.magnify)
+        public static let smartMagnify = mask(.smartMagnify)
         public static let any = EventTypeMask(rawValue: UInt64.max)
     }
     public var type: EventType = .keyDown
@@ -1522,12 +2692,15 @@ open class NSEvent: NSObject, @unchecked Sendable {
     public var charactersIgnoringModifiers: String? = ""
     public var isARepeat: Bool = false
     public var clickCount: Int = 1
+    public var buttonNumber: Int = 0
     public var deltaX: CGFloat = 0
     public var deltaY: CGFloat = 0
     public var deltaZ: CGFloat = 0
     public var scrollingDeltaX: CGFloat = 0
     public var scrollingDeltaY: CGFloat = 0
     public var hasPreciseScrollingDeltas: Bool = false
+    public var magnification: CGFloat = 0
+    public var stage: Int = 0
     public var locationInWindow: NSPoint = .zero
     public var timestamp: TimeInterval = 0
     public weak var window: NSWindow?
@@ -1549,6 +2722,36 @@ open class NSEvent: NSObject, @unchecked Sendable {
 
     public static var modifierFlags: ModifierFlags { [] }
     public static var mouseLocation: NSPoint { .zero }
+    public static var pressedMouseButtons: Int { 0 }
+    public func touches(matching phase: NSTouch.Phase, in view: NSView?) -> Set<NSTouch> {
+        _ = (phase, view)
+        return []
+    }
+
+    public static func keyEvent(
+        with type: EventType,
+        location: NSPoint,
+        modifierFlags flags: ModifierFlags,
+        timestamp: TimeInterval,
+        windowNumber: Int,
+        context: Any?,
+        characters: String,
+        charactersIgnoringModifiers: String,
+        isARepeat: Bool,
+        keyCode: UInt16
+    ) -> NSEvent? {
+        let event = NSEvent()
+        event.type = type
+        event.locationInWindow = location
+        event.modifierFlags = flags
+        event.timestamp = timestamp
+        event.characters = characters
+        event.charactersIgnoringModifiers = charactersIgnoringModifiers
+        event.isARepeat = isARepeat
+        event.keyCode = keyCode
+        _ = (windowNumber, context)
+        return event
+    }
 
     public static func addLocalMonitorForEvents(matching: EventTypeMask, handler: @escaping (NSEvent) -> NSEvent?) -> Any? {
         let monitor = EventMonitor(mask: matching, localHandler: handler, globalHandler: nil)
@@ -1608,6 +2811,92 @@ open class NSEvent: NSObject, @unchecked Sendable {
     private static var globalEventMonitors: [EventMonitor] = []
 }
 
+// Apple parity (#512): gesture recognizers are @MainActor; NSClick/NSPress
+// subclasses inherit.
+@preconcurrency @MainActor
+open class NSGestureRecognizer: NSObject {
+    public enum State: Int, Sendable {
+        case possible
+        case began
+        case changed
+        case ended
+        case cancelled
+        case failed
+    }
+
+    public weak var view: NSView?
+    public weak var target: AnyObject?
+    public var action: Selector?
+    public var state: State = .possible
+    public var isEnabled: Bool = true
+
+    public init(target: AnyObject?, action: Selector?) {
+        self.target = target
+        self.action = action
+        super.init()
+    }
+
+    public override init() {
+        super.init()
+    }
+
+    public func location(in view: AnyObject?) -> NSPoint {
+        _ = view
+        return .zero
+    }
+
+    open func mouseDown(with event: NSEvent) {
+        _ = event
+    }
+}
+
+open class NSClickGestureRecognizer: NSGestureRecognizer {}
+open class NSPanGestureRecognizer: NSGestureRecognizer {
+    open func translation(in view: AnyObject?) -> NSPoint {
+        _ = view
+        return .zero
+    }
+
+    open func setTranslation(_ translation: NSPoint, in view: AnyObject?) {
+        _ = (translation, view)
+    }
+}
+open class NSPressGestureRecognizer: NSGestureRecognizer {
+    public var minimumPressDuration: TimeInterval = 0.5
+}
+
+public struct NSTouch: Hashable, @unchecked Sendable {
+    public struct Phase: OptionSet, Hashable, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let began = Phase(rawValue: 1 << 0)
+        public static let moved = Phase(rawValue: 1 << 1)
+        public static let stationary = Phase(rawValue: 1 << 2)
+        public static let ended = Phase(rawValue: 1 << 3)
+        public static let cancelled = Phase(rawValue: 1 << 4)
+        public static let touching: Phase = [.began, .moved, .stationary]
+        public static let any = Phase(rawValue: UInt.max)
+    }
+
+    public var identity: AnyHashable
+    public var normalizedPosition: NSPoint
+    public var phase: Phase
+
+    public init(identity: AnyHashable = 0, normalizedPosition: NSPoint = .zero, phase: Phase = []) {
+        self.identity = identity
+        self.normalizedPosition = normalizedPosition
+        self.phase = phase
+    }
+
+    public static func == (lhs: NSTouch, rhs: NSTouch) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(identity)
+    }
+}
+
 // MARK: - NSPasteboard
 //
 // Phase B (real backing): NSPasteboard.general is now backed by a
@@ -1629,19 +2918,25 @@ public protocol NSPasteboardOwner: AnyObject {
 }
 
 open class NSPasteboard: NSObject, @unchecked Sendable {
-    public struct PasteboardType: RawRepresentable, Hashable, Sendable {
+    public struct PasteboardType: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral {
         public var rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
+        public init(_ rawValue: String) { self.rawValue = rawValue }
+        public init(stringLiteral value: String) { self.rawValue = value }
         public static let string = PasteboardType(rawValue: "public.utf8-plain-text")
         public static let URL = PasteboardType(rawValue: "public.url")
         public static let fileURL = PasteboardType(rawValue: "public.file-url")
+        public static let kUrl = PasteboardType(rawValue: "public.url")
+        public static let kFilenames = PasteboardType(rawValue: "NSFilenamesPboardType")
         public static let html = PasteboardType(rawValue: "public.html")
+        public static let fileContents = PasteboardType(rawValue: "NSFileContentsPboardType")
         public static let pdf = PasteboardType(rawValue: "com.adobe.pdf")
         public static let png = PasteboardType(rawValue: "public.png")
         public static let tiff = PasteboardType(rawValue: "public.tiff")
         public static let rtf = PasteboardType(rawValue: "public.rtf")
         public static let color = PasteboardType(rawValue: "com.apple.cocoa.pasteboard.color")
         public static let multipleTextSelection = PasteboardType(rawValue: "NSMultipleTextSelectionPboardType")
+        public static let tabularText = PasteboardType(rawValue: "NSTabularTextPboardType")
         public static let backwardsCompatibleFileURL = PasteboardType(rawValue: "public.file-url-bwc")
     }
     public struct Name: RawRepresentable, Hashable, Sendable {
@@ -1780,6 +3075,26 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
         return types.first { available.contains($0) }
     }
 
+    public func canReadItem(withDataConformingToTypes types: [String]) -> Bool {
+        let pasteboardTypes = types.map(PasteboardType.init(rawValue:))
+        if availableType(from: pasteboardTypes) != nil {
+            return true
+        }
+        guard let availableTypes = self.types(), !availableTypes.isEmpty else {
+            return false
+        }
+        let availableRawValues = Set(availableTypes.map(\.rawValue))
+        return types.contains { requestedType in
+            availableRawValues.contains(requestedType)
+                || (requestedType == "public.image" && availableRawValues.contains { rawValue in
+                    rawValue == "public.png"
+                        || rawValue == "public.jpeg"
+                        || rawValue == "public.tiff"
+                        || rawValue == "com.compuserve.gif"
+                })
+        }
+    }
+
     @discardableResult
     public func declareTypes(_ types: [PasteboardType], owner: Any?) -> Int {
         pasteboardItems = nil
@@ -1834,7 +3149,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
         }
         return true
     }
-    public func readObjects(forClasses classes: [AnyClass], options: [PasteboardReadingOption: Any]?) -> [Any]? {
+    public func readObjects(forClasses classes: [AnyClass], options: [PasteboardReadingOption: Any]? = nil) -> [Any]? {
         for objectClass in classes {
             if objectClass == NSString.self, let string = _readStringObject() {
                 return [string]
@@ -1848,7 +3163,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
         }
         return nil
     }
-    public func canReadObject(forClasses classes: [AnyClass], options: [PasteboardReadingOption: Any]?) -> Bool {
+    public func canReadObject(forClasses classes: [AnyClass], options: [PasteboardReadingOption: Any]? = nil) -> Bool {
         for objectClass in classes {
             if objectClass == NSString.self, availableType(from: [.string]) != nil {
                 return true
@@ -2115,6 +3430,7 @@ open class NSPasteboardItem: NSObject, @unchecked Sendable {
 
 public protocol NSPasteboardWriting {}
 public protocol NSPasteboardReading {}
+extension NSURL: NSPasteboardWriting {}
 
 // MARK: - NSWorkspace
 //
@@ -2130,6 +3446,42 @@ public protocol NSPasteboardReading {}
 open class NSWorkspace: NSObject, @unchecked Sendable {
     public static let shared = NSWorkspace()
     public var notificationCenter = NotificationCenter()
+    public var isVoiceOverEnabled: Bool = false
+    public var runningApplications: [NSRunningApplication] {
+        NSRunningApplication.runningApplications()
+    }
+
+    public struct LaunchOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let `default` = LaunchOptions([])
+        public static let async = LaunchOptions(rawValue: 1 << 0)
+        public static let withoutActivation = LaunchOptions(rawValue: 1 << 1)
+    }
+
+    public struct LaunchConfigurationKey: Hashable, RawRepresentable, Sendable, ExpressibleByStringLiteral {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public init(stringLiteral value: String) { self.rawValue = value }
+    }
+
+    public struct AuthorizationType: Hashable, Sendable {
+        public let rawValue: String
+        public init(_ rawValue: String) { self.rawValue = rawValue }
+        public static let createSymbolicLink = AuthorizationType("createSymbolicLink")
+    }
+
+    public struct Authorization: Sendable {
+        public let type: AuthorizationType
+        public init(type: AuthorizationType) { self.type = type }
+    }
+
+    public func requestAuthorization(
+        to type: AuthorizationType,
+        completionHandler: @escaping (Authorization?, Error?) -> Void
+    ) {
+        completionHandler(Authorization(type: type), nil)
+    }
 
     @discardableResult
     public func open(_ url: URL) -> Bool {
@@ -2144,6 +3496,18 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
     public func openApplication(at url: URL, configuration: OpenConfiguration, completionHandler: ((Any?, Error?) -> Void)? = nil) {
         let ok = _xdgOpen(url.path, operation: "NSWorkspace.openApplication(at:configuration:completionHandler:)")
         completionHandler?(ok ? nil : nil, ok ? nil : NSError(domain: "QuillNSWorkspace", code: 1))
+    }
+
+    public func open(
+        _ urls: [URL],
+        withApplicationAt applicationURL: URL,
+        options: LaunchOptions = [],
+        configuration: [LaunchConfigurationKey: Any] = [:]
+    ) throws {
+        _ = (applicationURL, options, configuration)
+        for url in urls {
+            _ = _xdgOpen(url.path, operation: "NSWorkspace.open(_:withApplicationAt:options:configuration:)")
+        }
     }
 
     @discardableResult
@@ -2236,6 +3600,65 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
     }
 }
 
+public extension FileManager {
+    convenience init(authorization: NSWorkspace.Authorization) {
+        _ = authorization
+        self.init()
+    }
+}
+
+open class NSRunningApplication: NSObject, @unchecked Sendable {
+    public struct ActivationOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let activateAllWindows = ActivationOptions(rawValue: 1 << 0)
+        public static let activateIgnoringOtherApps = ActivationOptions(rawValue: 1 << 1)
+    }
+
+    public static var current: NSRunningApplication {
+        // NSApp is @MainActor (#512); app-state reads run on the main loop.
+        let active = MainActor.assumeIsolated { NSApp.isActive }
+        return NSRunningApplication(bundleIdentifier: Bundle.main.bundleIdentifier, localizedName: ProcessInfo.processInfo.processName, isActive: active)
+    }
+
+    public private(set) var bundleIdentifier: String?
+    public private(set) var localizedName: String?
+    public private(set) var processIdentifier: pid_t
+    public var isActive: Bool
+
+    public init(
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        localizedName: String? = ProcessInfo.processInfo.processName,
+        processIdentifier: pid_t = ProcessInfo.processInfo.processIdentifier,
+        isActive: Bool = false
+    ) {
+        self.bundleIdentifier = bundleIdentifier
+        self.localizedName = localizedName
+        self.processIdentifier = processIdentifier
+        self.isActive = isActive
+        super.init()
+    }
+
+    public class func runningApplications(withBundleIdentifier bundleIdentifier: String) -> [NSRunningApplication] {
+        let current = NSRunningApplication.current
+        guard current.bundleIdentifier == bundleIdentifier else { return [] }
+        return [current]
+    }
+
+    public class func runningApplications() -> [NSRunningApplication] {
+        [current]
+    }
+
+    @discardableResult
+    public func activate(options: ActivationOptions = []) -> Bool {
+        _ = options
+        isActive = true
+        let ignoring = options.contains(.activateIgnoringOtherApps)
+        MainActor.assumeIsolated { NSApp.activate(ignoringOtherApps: ignoring) }
+        return true
+    }
+}
+
 private extension NSWorkspace {
     func _placeholderIcon() -> NSImage {
         NSImage(size: NSSize(width: 32, height: 32))
@@ -2243,30 +3666,23 @@ private extension NSWorkspace {
 
     @discardableResult
     func _xdgOpen(_ target: String, operation: String) -> Bool {
-        guard _canOpenDesktopTarget else {
+        let url = _workspaceOpenURL(for: target)
+        let didOpen = QuillWorkspace.open(url)
+        if !didOpen {
             _recordFallback(
                 operation: operation,
-                message: "\(operation) requires xdg-open plus DISPLAY or WAYLAND_DISPLAY on Linux; '\(target)' was not opened in this process."
+                message: "\(operation) could not open '\(target)' through QuillWorkspace."
             )
-            return false
         }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["xdg-open", target]
-        p.standardOutput = Pipe()
-        p.standardError = Pipe()
-        do {
-            try p.run()
-            // Don't waitUntilExit() — xdg-open forks the real handler
-            // and may stay attached. Detach instead.
-            return true
-        } catch {
-            _recordFallback(
-                operation: operation,
-                message: "\(operation) could not launch xdg-open for '\(target)': \(error.localizedDescription)"
-            )
-            return false
+
+        return didOpen
+    }
+    func _workspaceOpenURL(for target: String) -> URL {
+        if let url = URL(string: target), url.scheme?.isEmpty == false {
+            return url
         }
+
+        return URL(fileURLWithPath: target)
     }
     func _xdgMimeQueryDefault(_ url: URL) -> String? {
         guard _hasCommand("xdg-mime") else { return nil }
@@ -2281,11 +3697,6 @@ private extension NSWorkspace {
     func _xdgMimeForFile(_ path: String) -> String? {
         guard _hasCommand("xdg-mime") else { return nil }
         return _runForOutput(["xdg-mime", "query", "filetype", path])
-    }
-    var _canOpenDesktopTarget: Bool {
-        guard _hasCommand("xdg-open") else { return false }
-        let env = ProcessInfo.processInfo.environment
-        return env["DISPLAY"]?.isEmpty == false || env["WAYLAND_DISPLAY"]?.isEmpty == false
     }
     func _desktopApplicationURL(forDesktopID id: String) -> URL? {
         if id.hasPrefix("/"), FileManager.default.fileExists(atPath: id) {
@@ -2370,14 +3781,25 @@ open class NSCursor: NSObject {
     public static let dragCopy = NSCursor()
     public static let contextualMenu = NSCursor()
     public static let disappearingItem = NSCursor()
-    public static var current: NSCursor { arrow }
+    private static var quillCurrentCursor: NSCursor?
+    private static var quillCursorStack: [NSCursor] = []
+    public static var current: NSCursor { quillCurrentCursor ?? arrow }
 
     public override init() {}
     public init(image: NSImage, hotSpot: NSPoint) {}
-    public func push() {}
-    public func pop() {}
-    public func set() {}
-    public static func pop() {}
+    public func push() {
+        NSCursor.quillCursorStack.append(NSCursor.current)
+        set()
+    }
+    public func pop() {
+        NSCursor.pop()
+    }
+    public func set() {
+        NSCursor.quillCurrentCursor = self
+    }
+    public static func pop() {
+        quillCurrentCursor = quillCursorStack.popLast() ?? arrow
+    }
     public static func hide() {}
     public static func unhide() {}
     public static func setHiddenUntilMouseMoves(_ flag: Bool) {}
@@ -2387,58 +3809,284 @@ open class NSCursor: NSObject {
 //
 // Linux Foundation already declares `NSAttributedString.Key` (it's a
 // pure-Foundation type). We just extend it with the AppKit-side static
-// keys that upstream code reads (`.font`, `.foregroundColor`, etc.).
+// Shared text-layout types (NSTextAlignment/NSParagraphStyle/NSUnderlineStyle/
+// NSStringDrawing*/NSAttributedString.Key additions) moved to QuillFoundation
+// (NSTextLayoutShared.swift) — single canonical declarations that both this
+// module and the UIKit shim @_exported-import, so files seeing both worlds
+// (SwiftUI re-exports AppKit; Signal imports SwiftUI + UIKit) hit no
+// ambiguity. NSTextStorage stays here: its members are AppKit-flavored.
 
-public extension NSAttributedString.Key {
-    static let font = NSAttributedString.Key(rawValue: "NSFont")
-    static let foregroundColor = NSAttributedString.Key(rawValue: "NSColor")
-    static let backgroundColor = NSAttributedString.Key(rawValue: "NSBackgroundColor")
-    static let paragraphStyle = NSAttributedString.Key(rawValue: "NSParagraphStyle")
-    static let underlineStyle = NSAttributedString.Key(rawValue: "NSUnderline")
-    static let underlineColor = NSAttributedString.Key(rawValue: "NSUnderlineColor")
-    static let strikethroughStyle = NSAttributedString.Key(rawValue: "NSStrikethrough")
-    static let strikethroughColor = NSAttributedString.Key(rawValue: "NSStrikethroughColor")
-    static let kern = NSAttributedString.Key(rawValue: "NSKern")
-    static let link = NSAttributedString.Key(rawValue: "NSLink")
-    static let attachment = NSAttributedString.Key(rawValue: "NSAttachment")
-    static let baselineOffset = NSAttributedString.Key(rawValue: "NSBaselineOffset")
-    static let writingDirection = NSAttributedString.Key(rawValue: "NSWritingDirection")
+
+
+
+private func quillEstimatedAppKitTextRect(
+    _ string: String,
+    proposed size: NSSize,
+    attributes: [NSAttributedString.Key: Any]?
+) -> NSRect {
+    let fontSize = (attributes?[.font] as? NSFont)?.pointSize ?? 13
+    let characterWidth = max(1, fontSize * 0.6)
+    let lineHeight = max(1, fontSize * 1.2)
+    let rawWidth = CGFloat(string.count) * characterWidth
+    let proposedWidth = size.width.isFinite ? max(1, size.width) : rawWidth
+    let width = min(proposedWidth, max(rawWidth, characterWidth))
+    let lines = max(1, ceil(rawWidth / max(1, width)))
+    let proposedHeight = size.height.isFinite ? size.height : CGFloat.greatestFiniteMagnitude
+    return NSRect(x: 0, y: 0, width: width, height: min(proposedHeight, lines * lineHeight))
 }
 
-open class NSMutableParagraphStyle: NSObject, @unchecked Sendable {
+public extension NSString {
+    func size(withAttributes attrs: [NSAttributedString.Key: Any]? = nil) -> NSSize {
+        boundingRect(
+            with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            attributes: attrs
+        ).size
+    }
+
+    func boundingRect(
+        with size: NSSize,
+        options: NSStringDrawingOptions = [],
+        attributes: [NSAttributedString.Key: Any]? = nil,
+        context: NSStringDrawingContext? = nil
+    ) -> NSRect {
+        _ = (options, context)
+        return quillEstimatedAppKitTextRect(self as String, proposed: size, attributes: attributes)
+    }
+}
+
+
+public extension NSAttributedString {
+    convenience init?(rtf data: Data, documentAttributes dict: UnsafeMutablePointer<NSDictionary?>?) {
+        _ = dict
+        self.init(string: String(data: data, encoding: .utf8) ?? "")
+    }
+
+    func boundingRect(with size: NSSize, options: NSStringDrawingOptions = []) -> NSRect {
+        _ = options
+        let rawWidth = CGFloat(length) * 7
+        let width = min(size.width, rawWidth)
+        let lines = max(1, ceil(rawWidth / max(1, size.width)))
+        return NSRect(x: 0, y: 0, width: width, height: min(size.height, lines * 14))
+    }
+
+    func boundingRect(with size: NSSize, options: NSStringDrawingOptions = [], context: Any?) -> NSRect {
+        _ = context
+        return boundingRect(with: size, options: options)
+    }
+
+    func doubleClick(at index: Int) -> NSRange {
+        guard length > 0 else { return NSRange(location: 0, length: 0) }
+        let clamped = Swift.max(0, Swift.min(index, length - 1))
+        let text = string as NSString
+        let separators = CharacterSet.whitespacesAndNewlines
+        var start = clamped
+        var end = clamped
+        while start > 0 {
+            let scalar = UnicodeScalar(text.character(at: start - 1))
+            if scalar.map({ separators.contains($0) }) ?? false { break }
+            start -= 1
+        }
+        while end < length {
+            let scalar = UnicodeScalar(text.character(at: end))
+            if scalar.map({ separators.contains($0) }) ?? false { break }
+            end += 1
+        }
+        return NSRange(location: start, length: Swift.max(0, end - start))
+    }
+}
+
+
+
+
+
+
+open class NSBezierPath: NSObject, @unchecked Sendable {
+    public enum Element: Int, Sendable {
+        case moveTo, lineTo, curveTo, closePath
+    }
+
+    private var elements: [(Element, [NSPoint])] = []
+    open var lineWidth: CGFloat = 1
+    private var quillLineDash: (pattern: [CGFloat], phase: CGFloat)?
+    open var elementCount: Int { elements.count }
+    open var currentPoint: NSPoint {
+        for (element, points) in elements.reversed() {
+            switch element {
+            case .moveTo, .lineTo:
+                return points.first ?? .zero
+            case .curveTo:
+                return points.last ?? .zero
+            case .closePath:
+                continue
+            }
+        }
+        return .zero
+    }
+
     public override init() {}
-    public var alignment: NSTextAlignment = .natural
-    public var lineHeightMultiple: CGFloat = 0
-    public var lineSpacing: CGFloat = 0
-    public var paragraphSpacing: CGFloat = 0
-    public var firstLineHeadIndent: CGFloat = 0
-    public var headIndent: CGFloat = 0
-    public var tailIndent: CGFloat = 0
-    public var lineBreakMode: NSLineBreakMode = .byWordWrapping
-    public var minimumLineHeight: CGFloat = 0
-    public var maximumLineHeight: CGFloat = 0
-    public var baseWritingDirection: NSWritingDirection = .natural
-    public var defaultTabInterval: CGFloat = 0
-    public var tabStops: [Any] = []
+
+    public convenience init(rect: NSRect) {
+        self.init()
+        appendRect(rect)
+    }
+
+    public convenience init(roundedRect rect: NSRect, xRadius: CGFloat, yRadius: CGFloat) {
+        self.init()
+        _ = (xRadius, yRadius)
+        appendRect(rect)
+    }
+
+    open func move(to point: NSPoint) {
+        elements.append((.moveTo, [point]))
+    }
+
+    open func line(to point: NSPoint) {
+        elements.append((.lineTo, [point]))
+    }
+
+    open func curve(to endPoint: NSPoint, controlPoint1: NSPoint, controlPoint2: NSPoint) {
+        elements.append((.curveTo, [controlPoint1, controlPoint2, endPoint]))
+    }
+
+    open func close() {
+        elements.append((.closePath, []))
+    }
+
+    open func appendRect(_ rect: NSRect) {
+        move(to: NSPoint(x: rect.minX, y: rect.minY))
+        line(to: NSPoint(x: rect.maxX, y: rect.minY))
+        line(to: NSPoint(x: rect.maxX, y: rect.maxY))
+        line(to: NSPoint(x: rect.minX, y: rect.maxY))
+        close()
+    }
+
+    open func appendOval(in rect: NSRect) {
+        appendRect(rect)
+    }
+
+    open func appendArc(
+        withCenter center: NSPoint,
+        radius: CGFloat,
+        startAngle: CGFloat,
+        endAngle: CGFloat,
+        clockwise: Bool
+    ) {
+        _ = (startAngle, clockwise)
+        let radians = Double(endAngle) * Double.pi / 180
+        line(to: NSPoint(
+            x: center.x + CGFloat(Glibc.cos(radians)) * radius,
+            y: center.y + CGFloat(Glibc.sin(radians)) * radius
+        ))
+    }
+
+    open func append(_ path: NSBezierPath) {
+        elements.append(contentsOf: path.elements)
+    }
+
+    open func transform(using transform: CGAffineTransform) {
+        elements = elements.map { element, points in
+            (element, points.map { $0.applying(transform) })
+        }
+    }
+
+    open func element(at index: Int, associatedPoints points: UnsafeMutablePointer<NSPoint>?) -> Element {
+        guard elements.indices.contains(index) else { return .closePath }
+        let element = elements[index]
+        for (pointIndex, point) in element.1.enumerated() {
+            points?.advanced(by: pointIndex).pointee = point
+        }
+        return element.0
+    }
+
+    open func fill() {}
+    open func stroke() {}
+
+    open func setLineDash(_ pattern: UnsafePointer<CGFloat>?, count: Int, phase: CGFloat) {
+        guard let pattern, count > 0 else {
+            quillLineDash = nil
+            return
+        }
+        quillLineDash = ((0..<count).map { pattern.advanced(by: $0).pointee }, phase)
+    }
+
+    open var bounds: NSRect {
+        let points = elements.flatMap(\.1)
+        guard let first = points.first else { return .zero }
+        var minX = first.x
+        var maxX = first.x
+        var minY = first.y
+        var maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x)
+            maxX = max(maxX, point.x)
+            minY = min(minY, point.y)
+            maxY = max(maxY, point.y)
+        }
+        return NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    open var cgPath: CGPath {
+        let path = CGMutablePath()
+        for (element, points) in elements {
+            switch element {
+            case .moveTo:
+                if let point = points.first { path.move(to: point) }
+            case .lineTo:
+                if let point = points.first { path.addLine(to: point) }
+            case .curveTo:
+                if points.count >= 3 {
+                    path.addCurve(to: points[2], control1: points[0], control2: points[1])
+                }
+            case .closePath:
+                path.closeSubpath()
+            }
+        }
+        return path
+    }
 }
 
-public enum NSTextAlignment: Int, Sendable {
-    case left, right, center, justified, natural
+open class NSTextInsertionIndicator: NSView {
+    public enum DisplayMode: Sendable {
+        case automatic
+        case visible
+        case hidden
+    }
+    public var displayMode: DisplayMode = .automatic
 }
 
-public enum NSLineBreakMode: Int, Sendable {
-    case byWordWrapping, byCharWrapping, byClipping, byTruncatingHead, byTruncatingTail, byTruncatingMiddle
+open class NSAffineTransform: NSObject, @unchecked Sendable {
+    public override init() {}
+    open func rotate(byDegrees angle: CGFloat) { _ = angle }
+    open func translateX(by deltaX: CGFloat, yBy deltaY: CGFloat) { _ = (deltaX, deltaY) }
+    open func scaleX(by scaleX: CGFloat, yBy scaleY: CGFloat) { _ = (scaleX, scaleY) }
+    open func transform(_ path: NSBezierPath) -> NSBezierPath { path }
 }
 
-public enum NSWritingDirection: Int, Sendable {
-    case natural = -1, leftToRight = 0, rightToLeft = 1
+open class NSShadow: NSObject, @unchecked Sendable {
+    open var shadowColor: NSColor?
+    open var shadowOffset: NSSize = .zero
+    open var shadowBlurRadius: CGFloat = 0
+
+    public override init() {}
+    open func set() {}
 }
 
 // MARK: - NSMenu / NSMenuItem
 
-open class NSMenu: NSObject {
+// Apple parity (#512). The existing MainActor.assumeIsolated bridges around
+// delegate calls inside this class become load-bearing once NSMenuDelegate is
+// isolated in the follow-up sweep.
+@preconcurrency @MainActor
+open class NSMenu: NSObject, @preconcurrency QuillSelectorDispatching {
+    public static let didSendActionNotification = Notification.Name("NSMenuDidSendActionNotification")
+
+    /// Linux target-action dispatch base (no ObjC runtime); roots the override
+    /// chain for `@objc`-action NSMenu subclasses. Class-body, not an extension.
+    /// See QuillSelectorDispatching (QuillFoundation).
+    open func quillPerform(_ selector: Selector, with sender: Any?) {}
+
     public var title: String = ""
-    public var items: [NSMenuItem] = []
+    open var items: [NSMenuItem] = []
     public weak var delegate: NSMenuDelegate?
     public var supermenu: NSMenu?
     public var autoenablesItems: Bool = true
@@ -2450,9 +4098,13 @@ open class NSMenu: NSObject {
     public private(set) var lastPopUpLocation: NSPoint = .zero
     public private(set) weak var lastPopUpView: NSView?
 
-    public override init() { super.init() }
+    // init(title:) is the designated init (as on macOS); init() is convenience.
+    // This lets NSMenu subclasses (MainMenu/StatusMenu) declare their own `init()`
+    // as a new designated init calling super.init(title:) WITHOUT an `override`
+    // keyword — matching the unmodified upstream source.
     public init(title: String) { super.init(); self.title = title }
-    public func addItem(_ i: NSMenuItem) {
+    public override convenience init() { self.init(title: "") }
+    open func addItem(_ i: NSMenuItem) {
         i.menu = self
         items.append(i)
     }
@@ -2465,9 +4117,31 @@ open class NSMenu: NSObject {
         i.menu = self
         items.insert(i, at: idx)
     }
+    public func insertItem(
+        withTitle title: String,
+        action: Selector?,
+        keyEquivalent: String,
+        at index: Int
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        insertItem(item, at: index)
+        return item
+    }
     public func removeItem(_ i: NSMenuItem) {
         items.removeAll { $0 === i }
         if i.menu === self { i.menu = nil }
+    }
+    /// Number of items (WireGuard's StatusMenu uses it to compute insert indices).
+    public var numberOfItems: Int { items.count }
+    /// Remove the item at `index` (WireGuard's StatusMenu rebuilds the per-tunnel rows).
+    public func removeItem(at index: Int) {
+        guard items.indices.contains(index) else { return }
+        let i = items.remove(at: index)
+        if i.menu === self { i.menu = nil }
+    }
+    /// The item at `index`, or nil if out of range.
+    public func item(at index: Int) -> NSMenuItem? {
+        items.indices.contains(index) ? items[index] : nil
     }
     public func removeAllItems() {
         for item in items where item.menu === self {
@@ -2476,6 +4150,9 @@ open class NSMenu: NSObject {
         items.removeAll()
     }
     public func indexOfItem(_ i: NSMenuItem) -> Int { items.firstIndex { $0 === i } ?? -1 }
+    public func indexOfItem(withTitle title: String) -> Int {
+        items.firstIndex { $0.title == title } ?? -1
+    }
     public func setSubmenu(_ menu: NSMenu?, for item: NSMenuItem) {
         let replacementIsSame = menu.map { replacement in
             item.submenu === replacement
@@ -2486,38 +4163,60 @@ open class NSMenu: NSObject {
         item.submenu = menu
         menu?.supermenu = self
     }
-    @MainActor
     public func popUp(positioning item: NSMenuItem?, at location: NSPoint, in view: NSView?) -> Bool {
         lastPopUpPositioningItem = item
         lastPopUpLocation = location
         lastPopUpView = view
         update()
         isTracking = true
-        delegate?.menuWillOpen(self)
+        // AppKit invokes menu delegates on the main thread; assumeIsolated is
+        // the same bridge NSApplication.sendEvent uses for responder calls.
+        if let delegate {
+            MainActor.assumeIsolated { delegate.menuWillOpen(self) }
+        }
         return true
     }
-    @MainActor
     public func cancelTracking() {
         guard isTracking else { return }
         isTracking = false
-        delegate?.menuDidClose(self)
+        if let delegate {
+            MainActor.assumeIsolated { delegate.menuDidClose(self) }
+        }
     }
-    @MainActor
-    public func update() {
-        _ = delegate?.numberOfItems(in: self)
-        delegate?.menuNeedsUpdate(self)
+    open func update() {
+        if let delegate {
+            MainActor.assumeIsolated {
+                _ = delegate.numberOfItems(in: self)
+                delegate.menuNeedsUpdate(self)
+            }
+        }
         for (index, item) in items.enumerated() {
-            _ = delegate?.menu(self, update: item, at: index, shouldCancel: false)
+            if let delegate {
+                MainActor.assumeIsolated {
+                    _ = delegate.menu(self, update: item, at: index, shouldCancel: false)
+                }
+            }
             if autoenablesItems, let validator = item.target as? NSMenuItemValidation {
                 item.isEnabled = validator.validateMenuItem(item)
             }
         }
     }
     public static var menuBarVisible: Bool = true
+    open class func popUpContextMenu(_ menu: NSMenu, with event: NSEvent, for view: NSView) {
+        _ = menu.popUp(positioning: nil, at: event.locationInWindow, in: view)
+    }
 }
 
-open class NSMenuItem: NSObject {
-    public var title: String = ""
+// Apple parity (#512).
+@preconcurrency @MainActor
+open class NSMenuItem: NSObject, @preconcurrency QuillSelectorDispatching {
+    /// Linux target-action dispatch base (no ObjC runtime); roots the override
+    /// chain for `@objc`-action NSMenuItem subclasses (WireGuard's StatusMenu
+    /// items). Class-body, not an extension. See QuillSelectorDispatching
+    /// (QuillFoundation).
+    open func quillPerform(_ selector: Selector, with sender: Any?) {}
+
+    open var title: String = ""
     public var action: Selector?
     public weak var target: AnyObject?
     public var keyEquivalent: String = ""
@@ -2530,6 +4229,7 @@ open class NSMenuItem: NSObject {
     public var isEnabled: Bool = true
     public var isHidden: Bool = false
     public var isAlternate: Bool = false
+    public var allowsKeyEquivalentWhenHidden: Bool = false
     public var indentationLevel: Int = 0
     public var tag: Int = 0
     public var representedObject: Any?
@@ -2540,24 +4240,23 @@ open class NSMenuItem: NSObject {
     public var view: NSView?
     public var identifier: NSUserInterfaceItemIdentifier?
 
-    public struct StateValue: RawRepresentable, Sendable {
-        public var rawValue: Int
-        public init(rawValue: Int) { self.rawValue = rawValue }
-        public static let off = StateValue(rawValue: 0)
-        public static let on = StateValue(rawValue: 1)
-        public static let mixed = StateValue(rawValue: -1)
-    }
+    public typealias StateValue = NSControl.StateValue
 
     public init(title: String, action: Selector?, keyEquivalent: String) {
         super.init()
         self.title = title; self.action = action; self.keyEquivalent = keyEquivalent
     }
     public override init() { super.init() }
-    public static var separator: NSMenuItem { NSMenuItem() }
+    // WireGuard's MainMenu/StatusMenu build separators with `NSMenuItem.separator()`
+    // (the call form). Was a `static var separator` property (unused in-tree) — now a
+    // func so those call sites resolve. separatorItem() kept as the legacy alias.
+    public static func separator() -> NSMenuItem { NSMenuItem() }
     public static func separatorItem() -> NSMenuItem { NSMenuItem() }
+    open var isSeparatorItem: Bool { false }
 }
 
-@MainActor public protocol NSMenuDelegate: AnyObject {
+@preconcurrency @MainActor
+public protocol NSMenuDelegate: AnyObject {
     func menuWillOpen(_ menu: NSMenu)
     func menuDidClose(_ menu: NSMenu)
     func numberOfItems(in menu: NSMenu) -> Int
@@ -2578,6 +4277,9 @@ public protocol NSMenuItemValidation: AnyObject {
 
 // MARK: - NSToolbar / NSToolbarItem
 
+// Apple parity (#512); makes the existing per-member @MainActor annotations
+// inside redundant (harmless).
+@preconcurrency @MainActor
 open class NSToolbar: NSObject {
     public var identifier: String = ""
     public weak var delegate: NSToolbarDelegate?
@@ -2622,9 +4324,12 @@ open class NSToolbar: NSObject {
     }
 }
 
+// Apple parity (#512); NSTrackingSeparatorToolbarItem/NSToolbarItemGroup inherit.
+@preconcurrency @MainActor
 open class NSToolbarItem: NSObject {
     public struct Identifier: RawRepresentable, Hashable, Sendable {
         public var rawValue: String
+        public init(_ rawValue: String) { self.rawValue = rawValue }
         public init(rawValue: String) { self.rawValue = rawValue }
         public static let flexibleSpace = Identifier(rawValue: "NSToolbarFlexibleSpaceItem")
         public static let space = Identifier(rawValue: "NSToolbarSpaceItem")
@@ -2634,6 +4339,19 @@ open class NSToolbarItem: NSObject {
         public static let print = Identifier(rawValue: "NSToolbarPrintItem")
         public static let showColors = Identifier(rawValue: "NSToolbarShowColorsItem")
         public static let showFonts = Identifier(rawValue: "NSToolbarShowFontsItem")
+    }
+    public struct VisibilityPriority: RawRepresentable, Hashable, Comparable, Sendable, ExpressibleByIntegerLiteral {
+        public var rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public init(integerLiteral value: Int) { self.rawValue = value }
+        public static func < (lhs: VisibilityPriority, rhs: VisibilityPriority) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+
+        public static let standard = VisibilityPriority(rawValue: 0)
+        public static let low = VisibilityPriority(rawValue: -1000)
+        public static let high = VisibilityPriority(rawValue: 1000)
+        public static let user = VisibilityPriority(rawValue: 2000)
     }
     public var itemIdentifier: Identifier = Identifier(rawValue: "")
     public var label: String = ""
@@ -2645,7 +4363,7 @@ open class NSToolbarItem: NSObject {
     public weak var target: AnyObject?
     public var action: Selector?
     public var isEnabled: Bool = true
-    public var visibilityPriority: Int = 0
+    public var visibilityPriority: VisibilityPriority = .standard
     public var minSize: NSSize = .zero
     public var maxSize: NSSize = .zero
     public var bordered: Bool = true
@@ -2657,7 +4375,20 @@ open class NSToolbarItem: NSObject {
     public init(itemIdentifier: Identifier) { super.init(); self.itemIdentifier = itemIdentifier }
 }
 
-open class NSTrackingSeparatorToolbarItem: NSToolbarItem {}
+open class NSTrackingSeparatorToolbarItem: NSToolbarItem {
+    public var splitView: NSSplitView?
+    public var dividerIndex: Int = 0
+
+    public override init() {
+        super.init()
+    }
+
+    public init(identifier: NSToolbarItem.Identifier, splitView: NSSplitView, dividerIndex: Int) {
+        super.init(itemIdentifier: identifier)
+        self.splitView = splitView
+        self.dividerIndex = dividerIndex
+    }
+}
 open class NSToolbarItemGroup: NSToolbarItem {
     public var subitems: [NSToolbarItem] = []
     public var selectionMode: SelectionMode = .momentary
@@ -2666,7 +4397,7 @@ open class NSToolbarItemGroup: NSToolbarItem {
     public enum ControlRepresentation: Int, Sendable { case automatic, expanded, collapsed }
 }
 
-@MainActor public protocol NSToolbarDelegate: AnyObject {
+@preconcurrency @MainActor public protocol NSToolbarDelegate: AnyObject {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier]
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier]
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar: Bool) -> NSToolbarItem?
@@ -2679,14 +4410,24 @@ public extension NSToolbarDelegate {
 
 // MARK: - NSAlert / NSSavePanel / NSOpenPanel
 
-open class NSAlert: NSObject {
+// Apple parity (#512).
+@preconcurrency @MainActor
+open class NSAlert: NSObject, @preconcurrency QuillSelectorDispatching {
+    /// Linux target-action dispatch base (no ObjC runtime); roots the override
+    /// chain for `@objc`-action NSAlert subclasses. Class-body, not an extension.
+    /// See QuillSelectorDispatching (QuillFoundation).
+    open func quillPerform(_ selector: Selector, with sender: Any?) {}
+
     public var messageText: String = ""
     public var informativeText: String = ""
     public var icon: NSImage?
     public var alertStyle: Style = .informational
     public var showsHelp: Bool = false
     public var helpAnchor: String?
-    public weak var window: NSWindow?
+    /// The alert's panel window. Non-optional to match Apple's `NSAlert.window`
+    /// (e.g. `alert.window.sheetParent` in WireGuard's DeleteTunnelsConfirmationAlert);
+    /// a lazily-created compile-only stub on Linux (no real panel is shown).
+    public lazy var window: NSWindow = NSWindow()
     public var buttons: [NSButton] = []
     public var accessoryView: NSView?
     public var showsSuppressionButton: Bool = false
@@ -2695,7 +4436,16 @@ open class NSAlert: NSObject {
 
     public enum Style: UInt, Sendable { case warning, informational, critical }
 
+    /// Runtime backends (GTK/Qt) install a modal presenter here. Returning nil
+    /// preserves the headless console fallback.
+    public static var _runModalHook: ((NSAlert) -> NSApplication.ModalResponse?)?
+
     public override init() { super.init() }
+    public convenience init(error: any Error) {
+        self.init()
+        self.alertStyle = .critical
+        self.messageText = (error as NSError).localizedDescription
+    }
     public func addButton(withTitle title: String) -> NSButton {
         let b = NSButton()
         b.title = title
@@ -2709,6 +4459,14 @@ open class NSAlert: NSObject {
     /// button's response (matches Apple's "default" button semantics
     /// for unattended runs).
     public func runModal() -> NSApplication.ModalResponse {
+        quillApplyAccessoryTextOverride()
+        if let overrideResponse = quillModalResponseOverride() {
+            return overrideResponse
+        }
+        if let hookResponse = NSAlert._runModalHook?(self) {
+            return hookResponse
+        }
+
         let prefix: String
         switch alertStyle {
         case .critical:      prefix = "[!] "
@@ -2747,6 +4505,76 @@ open class NSAlert: NSObject {
         let response = runModal()
         completionHandler?(response)
     }
+
+    private func quillModalResponseOverride() -> NSApplication.ModalResponse? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let rawValue = environment["QUILLUI_NSALERT_RESPONSE"] ?? environment["QUILLUI_NSALERT_BUTTON"] else {
+            return nil
+        }
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if let numericValue = Int(trimmed) {
+            if numericValue <= 0 || numericValue >= 1000 {
+                return NSApplication.ModalResponse(rawValue: numericValue)
+            }
+            return quillResponse(forButtonAtOneBasedIndex: numericValue)
+        }
+
+        if let index = _buttonTitles.firstIndex(where: { trimmed.caseInsensitiveCompare($0) == .orderedSame }) {
+            return quillResponse(forButtonAtOneBasedIndex: index + 1)
+        }
+
+        switch trimmed.lowercased() {
+        case "default", "first", "ok", "apply":
+            return .alertFirstButtonReturn
+        case "second":
+            return .alertSecondButtonReturn
+        case "third":
+            return .alertThirdButtonReturn
+        case "cancel":
+            if let index = _buttonTitles.firstIndex(where: { $0.caseInsensitiveCompare("Cancel") == .orderedSame }) {
+                return quillResponse(forButtonAtOneBasedIndex: index + 1)
+            }
+            return .cancel
+        default:
+            return nil
+        }
+    }
+
+    public var quillButtonTitles: [String] { _buttonTitles }
+
+    public func quillResponse(forButtonAtOneBasedIndex index: Int) -> NSApplication.ModalResponse {
+        switch index {
+        case 1: return .alertFirstButtonReturn
+        case 2: return .alertSecondButtonReturn
+        case 3: return .alertThirdButtonReturn
+        default: return NSApplication.ModalResponse(rawValue: 999 + index)
+        }
+    }
+
+    private func quillApplyAccessoryTextOverride() {
+        let environment = ProcessInfo.processInfo.environment
+        guard let accessoryText = environment["QUILLUI_NSALERT_ACCESSORY_TEXT"] else { return }
+        quillFirstAccessoryTextField()?.stringValue = accessoryText
+    }
+
+    public func quillFirstAccessoryTextField() -> NSTextField? {
+        quillFirstTextField(in: accessoryView)
+    }
+
+    private func quillFirstTextField(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let textField = view as? NSTextField {
+            return textField
+        }
+        for subview in view.subviews {
+            if let textField = quillFirstTextField(in: subview) {
+                return textField
+            }
+        }
+        return nil
+    }
 }
 
 open class NSSavePanel: NSWindow {
@@ -2758,6 +4586,7 @@ open class NSSavePanel: NSWindow {
     public var allowedFileTypes: [String]?
     public var canCreateDirectories: Bool = true
     public var showsHiddenFiles: Bool = false
+    public var showsTagField: Bool = true
     public var canSelectHiddenExtension: Bool = false
     public var isExtensionHidden: Bool = false
     public var prompt: String?
@@ -2765,6 +4594,7 @@ open class NSSavePanel: NSWindow {
     public var accessoryView: NSView?
     public var treatsFilePackagesAsDirectories: Bool = false
     public var allowsOtherFileTypes: Bool = false
+    public var showsResizeIndicator: Bool = true
     open func runModal() -> NSApplication.ModalResponse { .OK }
     open func begin(completionHandler: @escaping (NSApplication.ModalResponse) -> Void) {
         completionHandler(runModal())
@@ -2787,12 +4617,24 @@ open class NSOpenPanel: NSSavePanel {
 // MARK: - NSScrollView / NSScroller / NSTextField / NSTextView / NSImageView / NSButton / NSPopUpButton / NSSearchField / NSSplitView / NSSlider
 
 open class NSScrollView: NSView {
-    public var contentView: NSClipView = NSClipView() {
+    public static let willStartLiveScrollNotification = Notification.Name("NSScrollViewWillStartLiveScrollNotification")
+    public static let didLiveScrollNotification = Notification.Name("NSScrollViewDidLiveScrollNotification")
+    public static let didEndLiveScrollNotification = Notification.Name("NSScrollViewDidEndLiveScrollNotification")
+
+    public enum Elasticity: Int, Sendable {
+        case automatic, none, allowed
+    }
+
+    /// Whether the scroll view paints its background. WireGuard's TunnelDetail table
+    /// sets it false for a transparent detail view. Compile-stub (stored).
+    open var drawsBackground: Bool = true
+    open var backgroundColor: NSColor = .clear
+    open var contentView: NSClipView = NSClipView() {
         didSet {
             quillInstallContentView(replacing: oldValue)
         }
     }
-    public var documentView: NSView? {
+    open var documentView: NSView? {
         get { contentView.documentView }
         set {
             let oldValue = contentView.documentView
@@ -2806,31 +4648,62 @@ open class NSScrollView: NSView {
             }
         }
     }
-    public var hasVerticalScroller: Bool = false
-    public var hasHorizontalScroller: Bool = false
-    public var verticalScroller: NSScroller?
-    public var horizontalScroller: NSScroller?
-    public var autohidesScrollers: Bool = true
-    public var scrollerStyle: NSScroller.Style = .overlay
-    public var borderType: BorderType = .noBorder
+    open var hasVerticalScroller: Bool = false
+    open var hasHorizontalScroller: Bool = false
+    open var verticalScroller: NSScroller?
+    open var horizontalScroller: NSScroller?
+    open var autohidesScrollers: Bool = true
+    open var scrollerStyle: NSScroller.Style = .overlay
+    open var borderType: NSBorderType = .noBorder
+    open var verticalScrollElasticity: Elasticity = .automatic
+    open var horizontalScrollElasticity: Elasticity = .automatic
     public var hasMagnification: Bool = false
     public var allowsMagnification: Bool = false
     public var magnification: CGFloat = 1
     public var minMagnification: CGFloat = 0.25
     public var maxMagnification: CGFloat = 4.0
-    public var contentInsets: NSEdgeInsets = (0, 0, 0, 0)
+    public var contentInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+    public var scrollerInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+    public var contentSize: NSSize { contentView.bounds.size }
     public var automaticallyAdjustsContentInsets: Bool = true
-    public override init() {
-        super.init()
-        quillInstallContentView()
-    }
+    public convenience init() { self.init(frame: .zero) }
     public override init(frame: NSRect) {
         super.init(frame: frame)
         quillInstallContentView()
     }
+    /// Required NSCoding init (NSView's coder init is `required`; declaring a
+    /// designated init suppresses inheritance). Coder ignored — mirrors
+    /// `init(frame:)` so the clip view is still installed. Class-isolated, so
+    /// the install needs no hop.
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        quillInstallContentView()
+    }
     public func flashScrollers() {}
-    public enum BorderType: UInt, Sendable { case noBorder, lineBorder, bezelBorder, grooveBorder }
-
+    open func tile() {}
+    open func addFloatingSubview(_ view: NSView, for axis: NSLayoutConstraint.Orientation) {
+        _ = axis
+        addSubview(view)
+    }
+    open func reflectScrolledClipView(_ clipView: NSClipView) { _ = clipView }
+    open func scroll(_ clipView: NSClipView, to point: NSPoint) {
+        clipView.scroll(to: point)
+        reflectScrolledClipView(clipView)
+    }
+    open override func pageUp(_ sender: Any?) {
+        _ = sender
+        contentView.scroll(to: NSPoint(
+            x: contentView.bounds.origin.x,
+            y: max(0, contentView.bounds.origin.y - contentSize.height)
+        ))
+    }
+    open override func pageDown(_ sender: Any?) {
+        _ = sender
+        contentView.scroll(to: NSPoint(
+            x: contentView.bounds.origin.x,
+            y: contentView.bounds.origin.y + contentSize.height
+        ))
+    }
     private func quillInstallContentView(replacing oldValue: NSClipView? = nil) {
         if let oldValue, oldValue !== contentView {
             oldValue.removeFromSuperview()
@@ -2841,14 +4714,103 @@ open class NSScrollView: NSView {
     }
 }
 
+public enum NSBorderType: UInt, Sendable {
+    case noBorder, lineBorder, bezelBorder, grooveBorder
+}
+
+/// Mirrors `NSBox`: a titled/bordered container. COMPILE-stub — properties are
+/// stored (defaults let it inherit NSView's initializers, so `NSBox()` works);
+/// a Qt backing (QGroupBox/QFrame) is a follow-up.
+open class NSBox: NSView {
+    public enum BoxType: UInt, Sendable { case primary, secondary, separator, oldStyle, custom }
+    public enum TitlePosition: UInt, Sendable {
+        case noTitle, aboveTop, atTop, belowTop, aboveBottom, atBottom, belowBottom
+    }
+    public enum BorderType: UInt, Sendable { case noBorder, lineBorder, bezelBorder, grooveBorder }
+
+    public var boxType: BoxType = .primary
+    public var titlePosition: TitlePosition = .atTop
+    public var borderType: BorderType = .lineBorder
+    public var title: String = ""
+    public var titleFont: NSFont?
+    public var fillColor: NSColor = NSColor()
+    public var borderColor: NSColor = NSColor()
+    public var borderWidth: CGFloat = 0
+    public var cornerRadius: CGFloat = 0
+    public var isTransparent: Bool = false
+    public var contentViewMargins: NSSize = NSSize(width: 0, height: 0)
+    public var contentView: NSView? {
+        didSet { if let v = contentView { addSubview(v) } }
+    }
+    public func sizeToFit() {}
+}
+
 open class NSClipView: NSView {
-    public var documentView: NSView?
-    public var documentRect: NSRect = .zero
-    public var documentVisibleRect: NSRect = .zero
+    public var documentView: NSView? {
+        didSet {
+            // AppKit keeps the documentView inside the clip view's subview tree.
+            // The shadow must too, so the Qt render pass (which walks `subviews`)
+            // reaches it — VCs like WireGuard's TunnelsList/LogView set
+            // `clipView.documentView = tableView` DIRECTLY, bypassing
+            // NSScrollView.documentView's setter, so without this the document
+            // (the whole table) is dropped from the rendered tree. Mirrors
+            // NSScrollView.documentView's wiring.
+            if oldValue !== documentView {
+                oldValue?.removeFromSuperview()
+            }
+            if let documentView, documentView.superview !== self {
+                addSubview(documentView)
+            }
+        }
+    }
+    open var backgroundColor: NSColor = .clear
+    open var automaticallyAdjustsContentInsets: Bool = true
+    open var documentRect: NSRect = .zero
+    open override var documentVisibleRect: NSRect {
+        get { documentRect == .zero ? bounds : documentRect }
+        set { documentRect = newValue }
+    }
+    open var contentInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+    open override func autoscroll(with event: NSEvent) -> Bool {
+        _ = event
+        return false
+    }
 }
 
 open class NSScroller: NSView {
     public enum Style: Int, Sendable { case legacy, overlay }
+    public enum Part: Int, Sendable {
+        case noPart
+        case decrementPage
+        case knob
+        case incrementPage
+        case decrementLine
+        case incrementLine
+        case knobSlot
+    }
+    public enum ControlSize: UInt, Sendable { case regular, small, mini, large }
+    open var scrollerStyle: Style = .overlay
+    open var controlSize: ControlSize = .regular
+    open var hitPart: Part = .noPart
+    open var doubleValue: Double = 0
+    open var knobProportion: Double = 1
+    open var isEnabled: Bool = true
+    public weak var target: AnyObject?
+    public var action: Selector?
+    open class var isCompatibleWithOverlayScrollers: Bool { true }
+    open class var preferredScrollerStyle: Style { .overlay }
+    open class func scrollerWidth(for controlSize: ControlSize, scrollerStyle: Style) -> CGFloat {
+        _ = scrollerStyle
+        switch controlSize {
+        case .mini: return 10
+        case .small: return 12
+        case .regular, .large: return 15
+        }
+    }
+    open func drawKnob() {}
+    open func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+        _ = (slotRect, flag)
+    }
 }
 
 open class NSTextField: NSControl {
@@ -2866,9 +4828,28 @@ open class NSTextField: NSControl {
     public var maximumNumberOfLines: Int = 0
     public var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     public var allowsDefaultTighteningForTruncation: Bool = false
+    public var allowsEditingTextAttributes: Bool = false
     public var preferredMaxLayoutWidth: CGFloat = 0
     public weak var delegate: NSTextFieldDelegate?
     public var usesSingleLineMode: Bool = false
+
+    /// AppKit labels/fields size to their text. Without this the Qt layout pass's
+    /// intrinsic-size fallback skips the field, so it collapses to 0×0 inside an
+    /// NSStackView (which positions its children purely by solved constraints).
+    /// Estimate from the string (NSFont metrics are compile-only stubs here):
+    /// ~7pt/char wide, ~17pt line height; a wrapping label (byWordWrapping) bounds
+    /// the width to preferredMaxLayoutWidth and grows in line-height steps.
+    /// Faithful text metrics (QuillTypography) refine this in a later paint rung.
+    open override var intrinsicContentSize: NSSize {
+        let estimatedWidth = CGFloat(stringValue.count) * 7.0
+        let lineHeight: CGFloat = 17
+        if lineBreakMode == .byWordWrapping {
+            let bound = preferredMaxLayoutWidth > 0 ? preferredMaxLayoutWidth : 320
+            let lines = max(1, Int((estimatedWidth / bound).rounded(.up)))
+            return NSSize(width: min(estimatedWidth, bound), height: CGFloat(lines) * lineHeight)
+        }
+        return NSSize(width: estimatedWidth, height: lineHeight)
+    }
 
     public enum BezelStyle: UInt, Sendable { case squareBezel, roundedBezel }
 
@@ -2880,6 +4861,12 @@ open class NSTextField: NSControl {
     public convenience init(wrappingLabelWithString string: String) {
         self.init()
         applyLabelDefaults(string: string, selectable: true, lineBreakMode: .byWordWrapping)
+    }
+
+    public convenience init(labelWithAttributedString attributedString: NSAttributedString) {
+        self.init()
+        applyLabelDefaults(string: attributedString.string, selectable: false, lineBreakMode: .byClipping)
+        attributedStringValue = attributedString
     }
 
     public convenience init(string: String) {
@@ -2905,6 +4892,22 @@ open class NSTextField: NSControl {
         NSTextField(string: s)
     }
 
+    open func selectText(_ sender: Any?) {
+        _ = sender
+    }
+
+    open func currentEditor() -> NSText? {
+        window?.fieldEditor(true, for: self) ?? NSTextView()
+    }
+
+    open func textDidBeginEditing(_ notification: Notification) {
+        delegate?.controlTextDidBeginEditing(notification)
+    }
+
+    open func textDidEndEditing(_ notification: Notification) {
+        delegate?.controlTextDidEndEditing(notification)
+    }
+
     private func applyLabelDefaults(string: String, selectable: Bool, lineBreakMode: NSLineBreakMode) {
         stringValue = string
         isEditable = false
@@ -2917,6 +4920,7 @@ open class NSTextField: NSControl {
     }
 }
 
+@preconcurrency @MainActor
 public protocol NSTextFieldDelegate: AnyObject {
     func controlTextDidChange(_ obj: Notification)
     func controlTextDidBeginEditing(_ obj: Notification)
@@ -2932,43 +4936,152 @@ public extension NSTextFieldDelegate {
     func control(_ control: NSControl, textShouldEndEditing: NSText) -> Bool { true }
 }
 
+/// NSTokenField — a token-entry text field (WireGuard's on-demand SSID list).
+/// Inherits NSTextField's inits/value API; adds the token-specific surface.
+open class NSTokenField: NSTextField {
+    public enum TokenStyle: Int, Sendable { case `default` = 0, none, plainText, rounded, squared }
+    public var tokenizingCharacterSet: CharacterSet = CharacterSet(charactersIn: ",")
+    public var tokenStyle: TokenStyle = .default
+    public var completionDelay: TimeInterval = 0
+    public class var defaultCompletionDelay: TimeInterval { 0 }
+    public class var defaultTokenizingCharacterSet: CharacterSet { CharacterSet(charactersIn: ",") }
+}
+
+/// NSTokenFieldDelegate refines NSTextFieldDelegate; on macOS its methods are
+/// @objc-optional. Declared with a default impl so conformers (e.g. WireGuard's
+/// OnDemandControlsRow) only override what they need.
+@preconcurrency @MainActor
+public protocol NSTokenFieldDelegate: NSTextFieldDelegate {
+    func tokenField(_ tokenField: NSTokenField, completionsForSubstring substring: String, indexOfToken tokenIndex: Int, indexOfSelectedItem selectedIndex: UnsafeMutablePointer<Int>?) -> [Any]?
+}
+public extension NSTokenFieldDelegate {
+    func tokenField(_ tokenField: NSTokenField, completionsForSubstring substring: String, indexOfToken tokenIndex: Int, indexOfSelectedItem selectedIndex: UnsafeMutablePointer<Int>?) -> [Any]? { nil }
+}
+
 open class NSText: NSView {
-    public var string: String = ""
+    public static let didChangeNotification = Notification.Name("NSTextDidChangeNotification")
+    open var string: String = ""
+    public var selectedRange: NSRange = NSRange(location: 0, length: 0)
+    public var selectedRanges: [NSValue] = []
+    /// Layout bounds for the text (WireGuard's ConfTextView sets these to size the
+    /// config editor). Compile-stubs.
+    public var minSize: NSSize = .zero
+    public var maxSize: NSSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    public var isHorizontallyResizable: Bool = false
+    public var isVerticallyResizable: Bool = false
 }
 
 open class NSTextView: NSText {
-    public var textStorage: NSTextStorage? = NSTextStorage(string: "")
-    public var layoutManager: NSLayoutManager? = NSLayoutManager()
-    public var textContainer: NSTextContainer? = NSTextContainer()
+    public static let didChangeSelectionNotification = Notification.Name("NSTextViewDidChangeSelectionNotification")
+    public var textStorage: NSTextStorage? = NSTextStorage(string: "") {
+        didSet {
+            if let oldValue, oldValue !== textStorage, let layoutManager {
+                oldValue.removeLayoutManager(layoutManager)
+            }
+            quillWireTextSystem()
+        }
+    }
+    public var layoutManager: NSLayoutManager? = NSLayoutManager() {
+        didSet {
+            if let oldValue, oldValue !== layoutManager {
+                textStorage?.removeLayoutManager(oldValue)
+                if let textContainer,
+                   let oldIndex = oldValue.textContainers.firstIndex(where: { $0 === textContainer }) {
+                    oldValue.removeTextContainer(at: oldIndex)
+                }
+            }
+            quillWireTextSystem()
+        }
+    }
+    public var textContainer: NSTextContainer? = NSTextContainer() {
+        didSet {
+            if let oldValue, oldValue !== textContainer, let oldIndex = layoutManager?.textContainers.firstIndex(where: { $0 === oldValue }) {
+                layoutManager?.removeTextContainer(at: oldIndex)
+            }
+            quillWireTextSystem()
+        }
+    }
     public var textContainerInset: NSSize = .zero
-    public var allowsUndo: Bool = false
-    public var isEditable: Bool = true
-    public var isSelectable: Bool = true
-    public var isRichText: Bool = false
-    public var importsGraphics: Bool = false
-    public var smartInsertDeleteEnabled: Bool = true
-    public var isAutomaticQuoteSubstitutionEnabled: Bool = true
-    public var isAutomaticDashSubstitutionEnabled: Bool = true
-    public var isAutomaticTextReplacementEnabled: Bool = true
-    public var isAutomaticSpellingCorrectionEnabled: Bool = true
-    public var continuousSpellCheckingEnabled: Bool = true
-    public var grammarCheckingEnabled: Bool = true
-    public var usesRuler: Bool = false
-    public var usesFontPanel: Bool = false
-    public var usesFindBar: Bool = false
-    public var usesFindPanel: Bool = false
-    public var rulerVisible: Bool = false
-    public var selectedRange: NSRange = NSRange(location: 0, length: 0)
-    public var selectedRanges: [NSValue] = []
-    public var insertionPointColor: NSColor?
-    public var typingAttributes: [NSAttributedString.Key: Any] = [:]
-    public var defaultParagraphStyle: NSMutableParagraphStyle?
-    public var font: NSFont?
-    public var textColor: NSColor?
-    public var backgroundColor: NSColor?
-    public var drawsBackground: Bool = true
+    open var allowsUndo: Bool = false
+    open var isEditable: Bool = true
+    open var isSelectable: Bool = true
+    open var isRichText: Bool = false
+    open var importsGraphics: Bool = false
+    open var smartInsertDeleteEnabled: Bool = true
+    open var isAutomaticQuoteSubstitutionEnabled: Bool = true
+    open var isAutomaticDashSubstitutionEnabled: Bool = true
+    open var isAutomaticTextReplacementEnabled: Bool = true
+    open var isAutomaticSpellingCorrectionEnabled: Bool = true
+    open var isContinuousSpellCheckingEnabled: Bool = true
+    open var isGrammarCheckingEnabled: Bool = true
+    open var continuousSpellCheckingEnabled: Bool {
+        get { isContinuousSpellCheckingEnabled }
+        set { isContinuousSpellCheckingEnabled = newValue }
+    }
+    open var grammarCheckingEnabled: Bool {
+        get { isGrammarCheckingEnabled }
+        set { isGrammarCheckingEnabled = newValue }
+    }
+    open var usesRuler: Bool = false
+    open var usesFontPanel: Bool = false
+    open var usesFindBar: Bool = false
+    open var usesFindPanel: Bool = false
+    open var rulerVisible: Bool = false
+    open var insertionPointColor: NSColor?
+    open var typingAttributes: [NSAttributedString.Key: Any] = [:]
+    open var selectedTextAttributes: [NSAttributedString.Key: Any] = [:]
+    open var defaultParagraphStyle: NSMutableParagraphStyle?
+    open var font: NSFont?
+    open var textColor: NSColor?
+    open var backgroundColor: NSColor?
+    open var drawsBackground: Bool = true
+    open var allowsDocumentBackgroundColorChange: Bool = false
+    open var allowsCharacterPickerTouchBarItem: Bool = true
     public weak var delegate: NSTextViewDelegate?
+    open var isAutomaticDataDetectionEnabled: Bool = false
+    open var isAutomaticLinkDetectionEnabled: Bool = false
+    open var isAutomaticTextCompletionEnabled: Bool = false
+    private var quillUndoManagerStorage: UndoManager? = UndoManager()
+    open override var undoManager: UndoManager? {
+        get { quillUndoManagerStorage }
+        set { quillUndoManagerStorage = newValue }
+    }
+    open func hasMarkedText() -> Bool { false }
+    open var textContainerOrigin: NSPoint { .zero }
     public var attributedString: NSAttributedString { NSAttributedString(string: string) }
+    public func scrollToEndOfDocument(_ sender: Any?) {
+        _ = sender
+    }
+    public static func scrollableTextView() -> NSScrollView {
+        let scrollView = NSScrollView()
+        let textView = NSTextView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        scrollView.verticalScroller = NSScroller()
+        return scrollView
+    }
+    /// NSTextView's designated init is `init(frame:textContainer:)` (Apple-faithful;
+    /// WireGuard's ConfTextView calls it). Declaring it means NSTextView stops
+    /// inheriting NSView's inits, so re-declare them to keep NSTextView() /
+    /// NSTextView(frame:) / NSTextView(coder:) working (zero blast radius).
+    public init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect)
+        if let container { self.textContainer = container }
+        quillWireTextSystem()
+    }
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        quillWireTextSystem()
+    }
+    public convenience init() { self.init(frame: .zero, textContainer: nil) }
+    public required init?(coder: NSCoder) {
+        super.init(frame: .zero)
+        quillWireTextSystem()
+    }
+    /// Programmatic text-change hooks (compile-stubs). ConfTextView uses these to
+    /// replace text + notify the layout/delegate.
+    public func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool { true }
+    public func didChangeText() {}
     public func setSelectedRange(_ r: NSRange) {
         selectedRange = clampedTextRange(r)
         selectedRanges = [NSValue(range: selectedRange)]
@@ -2977,6 +5090,21 @@ open class NSTextView: NSText {
         )
     }
     public func scrollRangeToVisible(_ r: NSRange) {}
+    open func firstRect(forCharacterRange range: NSRange, actualCharacterRange: NSRangePointer?) -> NSRect {
+        actualCharacterRange?.pointee = range
+        return NSRect(origin: textContainerOrigin, size: NSSize(width: 1, height: font?.pointSize ?? 14))
+    }
+    open func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
+        _ = (sendType, returnType)
+        return nil
+    }
+    open func readSelection(from pboard: NSPasteboard) -> Bool {
+        _ = pboard
+        return false
+    }
+    open override func insertNewline(_ sender: Any?) {
+        insertText("\n", replacementRange: selectedRange)
+    }
     public func replaceCharacters(in r: NSRange, with s: String) {
         let range = clampedTextRange(r)
         guard delegate?.textView(self, shouldChangeTextIn: range, replacementString: s) ?? true else {
@@ -3013,6 +5141,20 @@ open class NSTextView: NSText {
         replaceCharacters(in: range, with: replacement)
     }
 
+    private func quillWireTextSystem() {
+        guard let textStorage, let layoutManager, let textContainer else { return }
+        if !textStorage.layoutManagers.contains(where: { $0 === layoutManager }) {
+            textStorage.addLayoutManager(layoutManager)
+        } else if layoutManager.textStorage !== textStorage {
+            layoutManager.textStorage = textStorage
+        }
+        if !layoutManager.textContainers.contains(where: { $0 === textContainer }) {
+            layoutManager.addTextContainer(textContainer)
+        } else if textContainer.layoutManager !== layoutManager {
+            textContainer.layoutManager = layoutManager
+        }
+    }
+
     private func clampedTextRange(_ range: NSRange) -> NSRange {
         let textLength = (string as NSString).length
         guard range.location != NSNotFound else {
@@ -3032,30 +5174,240 @@ open class NSTextView: NSText {
     }
 }
 
+@preconcurrency @MainActor
+public protocol NSLayoutManagerDelegate: AnyObject {}
+@preconcurrency @MainActor
+public protocol NSTextStorageDelegate: AnyObject {
+    func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange, changeInLength delta: Int)
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange, changeInLength delta: Int)
+}
+
+public extension NSTextStorageDelegate {
+    func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange, changeInLength delta: Int) {
+        _ = (textStorage, editedMask, editedRange, delta)
+    }
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange, changeInLength delta: Int) {
+        _ = (textStorage, editedMask, editedRange, delta)
+    }
+}
+
 open class NSTextStorage: NSMutableAttributedString {
-    public weak var delegate: AnyObject?
+    public weak var delegate: NSTextStorageDelegate?
     public var layoutManagers: [NSLayoutManager] = []
-    public func addLayoutManager(_ m: NSLayoutManager) { layoutManagers.append(m) }
-    public func removeLayoutManager(_ m: NSLayoutManager) {}
+    public func addLayoutManager(_ m: NSLayoutManager) {
+        guard !layoutManagers.contains(where: { $0 === m }) else {
+            m.textStorage = self
+            return
+        }
+        layoutManagers.append(m)
+        m.textStorage = self
+    }
+    public func removeLayoutManager(_ m: NSLayoutManager) {
+        layoutManagers.removeAll { $0 === m }
+        if m.textStorage === self {
+            m.textStorage = nil
+        }
+    }
+    /// Edit-notification mask passed to `edited(_:range:changeInLength:)`. A
+    /// custom NSTextStorage (e.g. WireGuard's ConfTextStorage) calls it after
+    /// mutating its backing store so layout managers can re-lay-out. Compile-stub
+    /// on Linux (no layout pass yet).
+    public struct EditActions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let editedAttributes = EditActions(rawValue: 1 << 0)
+        public static let editedCharacters = EditActions(rawValue: 1 << 1)
+    }
+    open func edited(_ editedMask: EditActions, range editedRange: NSRange, changeInLength delta: Int) {}
+    open func processEditing() {}
+    /// corelibs NSMutableAttributedString's `init()` is NOT a designated initializer,
+    /// so a custom NSTextStorage (e.g. WireGuard's ConfTextStorage) can't `override
+    /// init()` against it. Declare a designated `init()` here (delegating to the
+    /// corelibs designated `init(string:)`) so subclasses can override it; re-declare
+    /// `init(string:)` so NSTextStorage(string:) still works; + the required NSCoding init.
+    public init() { super.init(string: "") }
+    public override init(attributedString attrStr: NSAttributedString) { super.init(attributedString: attrStr) }
+    public override init(string str: String) { super.init(string: str) }
+    public required init?(coder: NSCoder) { super.init(coder: coder) }
+}
+
+public typealias NSTextStorageEditActions = NSTextStorage.EditActions
+
+open class NSTextContentStorage: NSObject {
+    public var textStorage: NSTextStorage?
+
+    public override init() {
+        self.textStorage = NSTextStorage(string: "")
+        super.init()
+    }
 }
 
 open class NSLayoutManager: NSObject, @unchecked Sendable {
     public override init() {}
+    public weak var delegate: NSLayoutManagerDelegate?
     public weak var textStorage: NSTextStorage?
     public var textContainers: [NSTextContainer] = []
-    public func addTextContainer(_ c: NSTextContainer) { textContainers.append(c) }
+    public func addTextContainer(_ c: NSTextContainer) {
+        guard !textContainers.contains(where: { $0 === c }) else {
+            c.layoutManager = self
+            return
+        }
+        textContainers.append(c)
+        c.layoutManager = self
+    }
+    public func removeTextContainer(at index: Int) {
+        guard textContainers.indices.contains(index) else { return }
+        let container = textContainers.remove(at: index)
+        if container.layoutManager === self {
+            container.layoutManager = nil
+        }
+    }
+    public func glyphRange(for container: NSTextContainer) -> NSRange {
+        _ = container
+        return NSRange(location: 0, length: textStorage?.length ?? 0)
+    }
+    public func glyphRange(forCharacterRange charRange: NSRange, actualCharacterRange: NSRangePointer?) -> NSRange {
+        actualCharacterRange?.pointee = charRange
+        return charRange
+    }
+    public func glyphRange(forBoundingRect bounds: NSRect, in container: NSTextContainer) -> NSRange {
+        _ = (bounds, container)
+        return NSRange(location: 0, length: textStorage?.length ?? 0)
+    }
+    public func characterIndexForGlyph(at glyphIndex: Int) -> Int {
+        Swift.max(0, Swift.min(glyphIndex, textStorage?.length ?? glyphIndex))
+    }
+    public func isValidGlyphIndex(_ glyphIndex: Int) -> Bool {
+        let upperBound = textStorage?.length ?? 0
+        return glyphIndex >= 0 && glyphIndex < upperBound
+    }
+    open func ensureLayout(for textContainer: NSTextContainer) {
+        _ = textContainer
+    }
+    open func invalidateLayout(forCharacterRange range: NSRange, actualCharacterRange: NSRangePointer?) {
+        actualCharacterRange?.pointee = range
+    }
+    public func boundingRect(forGlyphRange glyphRange: NSRange, in container: NSTextContainer) -> NSRect {
+        let used = usedRect(for: container)
+        guard glyphRange.length > 0 else {
+            return NSRect(x: used.minX, y: used.minY, width: 0, height: used.height)
+        }
+        let start = CGFloat(glyphRange.location) * 7
+        let width = CGFloat(glyphRange.length) * 7
+        return NSRect(x: used.minX + start, y: used.minY, width: width, height: used.height)
+    }
+    public func lineFragmentUsedRect(forGlyphAt glyphIndex: Int, effectiveRange: NSRangePointer?) -> NSRect {
+        let clampedIndex = Swift.max(0, Swift.min(glyphIndex, Swift.max((textStorage?.length ?? 1) - 1, 0)))
+        effectiveRange?.pointee = NSRange(location: clampedIndex, length: 1)
+        return NSRect(x: CGFloat(clampedIndex) * 7, y: 0, width: 7, height: 14)
+    }
+    public func lineFragmentRect(forGlyphAt glyphIndex: Int, effectiveRange: NSRangePointer?) -> NSRect {
+        lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: effectiveRange)
+    }
+    public func usedRect(for container: NSTextContainer) -> NSRect {
+        _ = container
+        let length = CGFloat(textStorage?.length ?? 0)
+        return NSRect(x: 0, y: 0, width: length * 7, height: 14)
+    }
+    public func defaultLineHeight(for font: NSFont) -> CGFloat {
+        font.lineHeight
+    }
 }
 
 open class NSTextContainer: NSObject, @unchecked Sendable {
     public override init() {}
     public init(size: NSSize) {}
     public var containerSize: NSSize = .zero
+    /// Modern name for the container's text-layout size (containerSize is the
+    /// deprecated alias). WireGuard's ConfTextView reads/sets it.
+    public var size: NSSize = .zero
     public var widthTracksTextView: Bool = false
     public var heightTracksTextView: Bool = false
     public var lineFragmentPadding: CGFloat = 0
+    public var maximumNumberOfLines: Int = 0
     public weak var layoutManager: NSLayoutManager?
+    open var isSimpleRectangularTextContainer: Bool { true }
+    open func lineFragmentRect(
+        forProposedRect proposedRect: NSRect,
+        at characterIndex: Int,
+        writingDirection baseWritingDirection: NSWritingDirection,
+        remaining remainingRect: NSRectPointer?
+    ) -> NSRect {
+        _ = (characterIndex, baseWritingDirection)
+        remainingRect?.pointee = .zero
+        return proposedRect
+    }
 }
 
+open class NSTextLocation: NSObject, @unchecked Sendable {
+    public let offset: Int
+
+    public init(offset: Int = 0) {
+        self.offset = offset
+        super.init()
+    }
+}
+
+open class NSTextRange: NSObject, @unchecked Sendable {
+    public let location: NSTextLocation
+    public let endLocation: NSTextLocation
+
+    public init(location: NSTextLocation, end: NSTextLocation) {
+        self.location = location
+        self.endLocation = end
+        super.init()
+    }
+
+    public convenience init(location: NSTextLocation) {
+        self.init(location: location, end: location)
+    }
+}
+
+public struct NSTextElementProviderOffset: Sendable {
+    public let handler: @Sendable (NSTextLocation, NSTextLocation) -> Int
+
+    public init(_ handler: @escaping @Sendable (NSTextLocation, NSTextLocation) -> Int) {
+        self.handler = handler
+    }
+
+    public func callAsFunction(from start: NSTextLocation, to end: NSTextLocation) -> Int {
+        handler(start, end)
+    }
+}
+
+public struct NSTextElementProviderLocation: Sendable {
+    public let handler: @Sendable (NSTextLocation, Int) -> NSTextLocation?
+
+    public init(_ handler: @escaping @Sendable (NSTextLocation, Int) -> NSTextLocation?) {
+        self.handler = handler
+    }
+
+    public func callAsFunction(_ location: NSTextLocation, offsetBy offset: Int) -> NSTextLocation? {
+        handler(location, offset)
+    }
+}
+
+public protocol NSTextElementProvider {
+    var documentRange: NSTextRange { get }
+    var offset: NSTextElementProviderOffset? { get }
+    var location: NSTextElementProviderLocation? { get }
+}
+
+public extension NSTextElementProvider {
+    var offset: NSTextElementProviderOffset? {
+        NSTextElementProviderOffset { start, end in
+            end.offset - start.offset
+        }
+    }
+
+    var location: NSTextElementProviderLocation? {
+        NSTextElementProviderLocation { location, offset in
+            NSTextLocation(offset: location.offset + offset)
+        }
+    }
+}
+
+@preconcurrency @MainActor
 public protocol NSTextViewDelegate: NSTextDelegate {
     func textViewDidChangeSelection(_ notification: Notification)
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool
@@ -3065,6 +5417,7 @@ public extension NSTextViewDelegate {
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool { true }
 }
 
+@preconcurrency @MainActor
 public protocol NSTextDelegate: AnyObject {
     func textDidChange(_ notification: Notification)
     func textDidBeginEditing(_ notification: Notification)
@@ -3081,12 +5434,20 @@ open class NSImageView: NSControl {
     public var imageScaling: ImageScaling = .scaleProportionallyDown
     public var imageAlignment: ImageAlignment = .alignCenter
     public var animates: Bool = true
-    public var symbolConfiguration: Any?
+    public var symbolConfiguration: NSImage.SymbolConfiguration?
     public enum ImageScaling: UInt, Sendable { case scaleProportionallyDown, scaleAxesIndependently, scaleNone, scaleProportionallyUpOrDown }
     public enum ImageAlignment: UInt, Sendable { case alignCenter, alignTop, alignTopLeft, alignTopRight, alignLeft, alignBottom, alignBottomLeft, alignBottomRight, alignRight }
 }
 
 open class NSControl: NSView {
+    public static let textDidChangeNotification = Notification.Name("NSControlTextDidChangeNotification")
+    public static let textDidBeginEditingNotification = Notification.Name("NSControlTextDidBeginEditingNotification")
+    public static let textDidEndEditingNotification = Notification.Name("NSControlTextDidEndEditingNotification")
+
+    /// The control's backing cell (legacy AppKit). WireGuard's tunnels list reaches
+    /// it as `(popup.cell as? NSPopUpButtonCell)?.arrowPosition`. NSPopUpButton seeds
+    /// it with an NSPopUpButtonCell so that downcast succeeds; nil elsewhere.
+    public var cell: NSCell?
     private var storedDoubleValue: Double = 0
     private var storedFloatValue: Float = 0
     private var storedIntegerValue: Int = 0
@@ -3098,7 +5459,8 @@ open class NSControl: NSView {
     public var action: Selector?
     public var isEnabled: Bool = true
     public var isHighlighted: Bool = false
-    public var tag: Int = 0
+    public var font: NSFont?
+    public var contentTintColor: NSColor?
     public var doubleValue: Double {
         get { storedDoubleValue }
         set { setNumericValue(newValue, stringValue: String(newValue), objectValue: newValue) }
@@ -3134,12 +5496,23 @@ open class NSControl: NSView {
         set { applyObjectValue(newValue) }
     }
     public var formatter: Foundation.Formatter?
+    @discardableResult
     public func sendAction(_ a: Selector?, to receiver: Any?) -> Bool {
         guard isEnabled else { return false }
-        guard (a ?? action) != nil else { return false }
+        guard let selector = a ?? action else { return false }
         let resolvedTarget = (receiver as AnyObject?) ?? target
-        guard resolvedTarget != nil else { return false }
+        guard let resolvedTarget else { return false }
+        // Dispatch to the target's lowered action handler, passing this control
+        // as the sender (AppKit hands the control to `foo(sender:)` actions).
+        // App classes that wire up target-action carry an injected class-body
+        // `quillPerform(_:with:)` (QuillSelectorDispatching) switching on the
+        // selector name. A target that doesn't conform is still a valid "had a
+        // target" match (returns true, per AppKit); it just performs nothing.
+        (resolvedTarget as? QuillSelectorDispatching)?.quillPerform(selector, with: self)
         return true
+    }
+    public func sendAction(on mask: NSEvent.EventTypeMask) {
+        _ = mask
     }
     public func sizeToFit() {}
     public var controlSize: ControlSize = .regular
@@ -3206,6 +5579,14 @@ open class NSButton: NSControl {
     private var storedTitle: String = ""
     private var storedAttributedTitle: NSAttributedString = NSAttributedString(string: "")
 
+    /// Frame init — NSButton's title/image designated inits otherwise suppress
+    /// NSView's, so subclasses like WireGuard's FillerButton (super.init(frame:)) need it.
+    public override init(frame frameRect: NSRect) { super.init(frame: frameRect) }
+
+    /// Required NSCoding init (NSView's coder init is `required`; the
+    /// title/image designated inits suppress inheritance). Coder ignored.
+    public required init?(coder: NSCoder) { super.init(coder: coder) }
+
     public var title: String {
         get { storedTitle }
         set {
@@ -3232,16 +5613,38 @@ open class NSButton: NSControl {
     public var isTransparent: Bool = false
     public var showsBorderOnlyWhileMouseInside: Bool = false
     public var imageHugsTitle: Bool = false
-    public var symbolConfiguration: Any?
+    public var hasDestructiveAction: Bool = false
+    public var symbolConfiguration: NSImage.SymbolConfiguration?
     public var buttonType: ButtonType = .momentaryPushIn
 
     public enum BezelStyle: UInt, Sendable { case rounded, regularSquare, disclosure, shadowlessSquare, circular, texturedSquare, helpButton, smallSquare, texturedRounded, roundRect, recessed, roundedDisclosure, inline }
     public enum ImagePosition: UInt, Sendable { case noImage, imageOnly, imageLeft, imageRight, imageBelow, imageAbove, imageOverlaps, imageLeading, imageTrailing }
     public enum ButtonType: UInt, Sendable { case momentaryLight, pushOnPushOff, toggle, `switch`, radio, momentaryChange, onOff, momentaryPushIn, accelerator, multiLevelAccelerator }
 
-    public override init() { super.init() }
-    public init(title: String, target: Any?, action: Selector?) { super.init(); self.title = title; self.target = target as AnyObject?; self.action = action }
-    public init(image: NSImage, target: Any?, action: Selector?) { super.init(); self.image = image; self.target = target as AnyObject?; self.action = action }
+    public convenience init() { self.init(title: "", target: nil, action: nil) }
+    // nonisolated: pure storage writes of inherited stored properties happen
+    // through assumeIsolated (setter dispatch), per the house model (#231).
+    nonisolated public init(title: String, target: Any?, action: Selector?) {
+        super.init(frame: .zero)
+        MainActor.assumeIsolated {
+            self.title = title
+            self.target = target as AnyObject?
+            self.action = action
+        }
+    }
+    nonisolated public init(image: NSImage, target: Any?, action: Selector?) {
+        super.init(frame: .zero)
+        MainActor.assumeIsolated {
+            self.image = image
+            self.target = target as AnyObject?
+            self.action = action
+        }
+    }
+    /// Programmatically click the button: fire its action at its target. The Qt
+    /// backing routes a real `clicked` signal here once signal wiring lands.
+    open func performClick(_ sender: Any?) {
+        sendAction(action, to: target)
+    }
     public func setButtonType(_ type: ButtonType) { buttonType = type }
     public static func radioButton(withTitle: String, target: Any?, action: Selector?) -> NSButton {
         let button = NSButton(title: withTitle, target: target, action: action)
@@ -3252,6 +5655,24 @@ open class NSButton: NSControl {
         let button = NSButton(title: withTitle, target: target, action: action)
         button.setButtonType(.switch)
         return button
+    }
+
+    /// Intrinsic size for a push button: an estimated title width (rough
+    /// system-font metric) plus standard bezel padding, at the standard
+    /// rounded-button height. Without this a button pinned only by its center
+    /// (e.g. WireGuard's ButtonedDetailViewController — centerX/centerY and no
+    /// width/height constraint) would solve to 0×0 and render invisibly. The Qt
+    /// layout pass injects this as a soft (medium-priority) size suggestion that
+    /// still yields to required size/edge constraints. Faithful text metrics
+    /// (QuillTypography) refine this estimate in a later paint-fidelity rung.
+    open override var intrinsicContentSize: NSSize {
+        // Estimate the title width (Inter ≈7.5pt/char at the 13pt system size) plus
+        // the macOS push-button bezel insets — the Qt control stylesheet adds ~12pt
+        // padding + a 1pt border on each side, so the box must be generous enough
+        // that titles don't clip inside the rounded bezel.
+        let estimatedTextWidth = CGFloat(storedTitle.count) * 7.5
+        let width = max(72, estimatedTextWidth + 34)
+        return NSSize(width: width, height: 32)
     }
 }
 
@@ -3277,7 +5698,7 @@ open class NSSlider: NSControl {
     public var trackFillColor: NSColor?
     public enum TickMarkPosition: UInt, Sendable { case below, above, leading, trailing }
     public enum SliderType: UInt, Sendable { case linear, circular }
-    public override init() { super.init() }
+    public convenience init() { self.init(frame: .zero) }
     public convenience init(value: Double, minValue: Double, maxValue: Double, target: Any?, action: Selector?) {
         self.init()
         doubleValue = value
@@ -3296,21 +5717,133 @@ open class NSStackView: NSView {
     public var alignment: NSLayoutConstraint.Attribute = .centerY
     public var distribution: Distribution = .fill
     public var spacing: CGFloat = 0
-    public var edgeInsets: NSEdgeInsets = (0, 0, 0, 0)
+    public var edgeInsets: NSEdgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
     public var arrangedSubviews: [NSView] = []
+    /// Per-view trailing spacing (overrides `spacing` after that view), honored by
+    /// quillSynthesizeStackConstraints().
+    private var customSpacings: [ObjectIdentifier: CGFloat] = [:]
+    /// Constraints generated by quillSynthesizeStackConstraints(); deactivated and
+    /// rebuilt on each call so re-layout never duplicates them.
+    private var synthesizedConstraints: [NSLayoutConstraint] = []
     public func addArrangedSubview(_ v: NSView) { arrangedSubviews.append(v); addSubview(v) }
     public func insertArrangedSubview(_ v: NSView, at idx: Int) { arrangedSubviews.insert(v, at: idx); addSubview(v) }
+    // Per-view trailing spacing, honored by the constraint synthesis below.
+    public func setCustomSpacing(_ spacing: CGFloat, after view: NSView) {
+        customSpacings[ObjectIdentifier(view)] = spacing
+    }
+    /// Content-hugging priority for the stack axis (WireGuard's edit VC pins the
+    /// container). Compile-stub.
+    public func setHuggingPriority(_ priority: NSLayoutConstraint.Priority, for orientation: NSLayoutConstraint.Orientation) {}
     public func removeArrangedSubview(_ v: NSView) {
         arrangedSubviews.removeAll { $0 === v }
     }
-    public override init() { super.init() }
+    // Gravity-area APIs. The shadow keeps one ordered arranged-subview list
+    // (gravity isn't modeled yet — the constraint layout pass positions views),
+    // so addView appends like addArrangedSubview and setViews replaces the list.
+    public func addView(_ view: NSView, in gravity: Gravity) {
+        addArrangedSubview(view)
+    }
+    public func setViews(_ views: [NSView], in gravity: Gravity) {
+        arrangedSubviews.removeAll()
+        for view in views { addArrangedSubview(view) }
+    }
+    public convenience init() { self.init(frame: .zero) }
+    public convenience init(views: [NSView]) {
+        self.init(frame: .zero)
+        for view in views { addArrangedSubview(view) }
+    }
+
+    /// Translate this stack's orientation / spacing / custom-spacing / edgeInsets
+    /// into REAL NSLayoutConstraints on its arranged subviews, so the Qt Auto
+    /// Layout pass (which solves NSLayoutConstraint.quillActive) positions them.
+    /// The shadow's addArrangedSubview only records the view — without these
+    /// constraints arranged subviews collapse to 0×0 at the stack origin.
+    ///
+    /// Layout (vertical; horizontal mirrors the axes): a main-axis chain pins the
+    /// first child to the stack's top + topInset, each subsequent child below the
+    /// previous by `spacing` (or its recorded custom spacing), and the last child
+    /// to the stack's bottom − bottomInset — so the stack sizes to its content
+    /// (the shadow stack has no intrinsic size of its own). The cross axis pins
+    /// every child to both stack edges (the .fill default), giving labels a
+    /// definite width so a wrapping label's intrinsic height resolves. Each
+    /// child's size on the unpinned axis comes from intrinsicContentSize via the
+    /// Qt pass's medium-priority fallback.
+    ///
+    /// Idempotent: previously-synthesized constraints are deactivated and rebuilt,
+    /// so calling this on every layout pass never duplicates constraints. The Qt
+    /// layoutQtSubtree walk calls it before the solver collects constraints.
+    public func quillSynthesizeStackConstraints() {
+        NSLayoutConstraint.deactivate(synthesizedConstraints)
+        synthesizedConstraints.removeAll()
+        guard !arrangedSubviews.isEmpty else { return }
+
+        let vertical = (orientation == .vertical)
+        var generated: [NSLayoutConstraint] = []
+
+        for (i, child) in arrangedSubviews.enumerated() {
+            // Cross axis: pin both edges to the stack (.fill) ± insets.
+            if vertical {
+                generated.append(child.leadingAnchor.constraint(equalTo: leadingAnchor, constant: edgeInsets.left))
+                generated.append(child.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -edgeInsets.right))
+            } else {
+                generated.append(child.topAnchor.constraint(equalTo: topAnchor, constant: edgeInsets.top))
+                generated.append(child.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -edgeInsets.bottom))
+            }
+
+            // Main axis: first child to the leading edge, others chained below/after
+            // the previous by the (custom) spacing.
+            if i == 0 {
+                if vertical {
+                    generated.append(child.topAnchor.constraint(equalTo: topAnchor, constant: edgeInsets.top))
+                } else {
+                    generated.append(child.leadingAnchor.constraint(equalTo: leadingAnchor, constant: edgeInsets.left))
+                }
+            } else {
+                let prev = arrangedSubviews[i - 1]
+                let gap = customSpacings[ObjectIdentifier(prev)] ?? spacing
+                if vertical {
+                    generated.append(child.topAnchor.constraint(equalTo: prev.bottomAnchor, constant: gap))
+                } else {
+                    generated.append(child.leadingAnchor.constraint(equalTo: prev.trailingAnchor, constant: gap))
+                }
+            }
+
+            // Last child closes the stack's main-axis size (content-sized stack).
+            if i == arrangedSubviews.count - 1 {
+                if vertical {
+                    generated.append(child.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -edgeInsets.bottom))
+                } else {
+                    generated.append(child.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -edgeInsets.right))
+                }
+            }
+        }
+
+        NSLayoutConstraint.activate(generated)
+        synthesizedConstraints = generated
+    }
 }
 
 extension NSLayoutConstraint {
+    /// Axis for content hugging / compression-resistance priorities.
+    public enum Orientation: Int, Sendable { case horizontal = 0, vertical = 1 }
+
     public enum Attribute: Int, Sendable {
         case left, right, top, bottom, leading, trailing
         case width, height, centerX, centerY, lastBaseline, firstBaseline
         case notAnAttribute
+    }
+
+    public convenience init(
+        item view1: Any,
+        attribute attr1: Attribute,
+        relatedBy relation: Relation,
+        toItem view2: Any?,
+        attribute attr2: Attribute,
+        multiplier: CGFloat,
+        constant c: CGFloat
+    ) {
+        self.init()
+        _ = (view1, attr1, relation, view2, attr2, multiplier, c)
     }
 }
 
@@ -3327,14 +5860,20 @@ open class NSProgressIndicator: NSView {
     public func startAnimation(_ sender: Any?) {}
     public func stopAnimation(_ sender: Any?) {}
     public func incrementBy(_ delta: Double) { doubleValue += delta }
-    public override init() { super.init() }
+    public convenience init() { self.init(frame: .zero) }
 }
 
 open class NSPopUpButton: NSButton {
-    public var menu: NSMenu? = NSMenu() {
-        didSet { reconcileSelectionAfterMenuChange() }
+    private var quillPopUpMenu: NSMenu? = NSMenu()
+    open override var menu: NSMenu? {
+        get { quillPopUpMenu }
+        set {
+            quillPopUpMenu = newValue
+            reconcileSelectionAfterMenuChange()
+        }
     }
     public var pullsDown: Bool = false
+    public var autoenablesItems: Bool = true
     public private(set) var indexOfSelectedItem: Int = -1
     public private(set) var selectedItem: NSMenuItem?
     public private(set) var titleOfSelectedItem: String?
@@ -3385,8 +5924,35 @@ open class NSPopUpButton: NSButton {
     public func itemWithTitle(_ t: String) -> NSMenuItem? {
         menu?.items.first { $0.title == t }
     }
-    public init(frame: NSRect, pullsDown: Bool) { super.init(); self.pullsDown = pullsDown }
-    public override init() { super.init() }
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+        self.cell = NSPopUpButtonCell()
+    }
+    public init(frame: NSRect, pullsDown: Bool) {
+        super.init(frame: frame)
+        self.pullsDown = pullsDown
+        self.cell = NSPopUpButtonCell()
+    }
+    /// Required NSCoding init (NSView's coder init is `required`; the
+    /// designated inits above suppress inheritance). Coder ignored — mirrors
+    /// the designated inits' cell setup. Class-isolated, so no hop needed.
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        self.cell = NSPopUpButtonCell()
+    }
+    public convenience init() { self.init(frame: .zero, pullsDown: false) }
+    public override convenience init(title: String, target: Any?, action: Selector?) {
+        self.init(frame: .zero, pullsDown: false)
+        self.title = title
+        self.target = target as AnyObject?
+        self.action = action
+    }
+    public func select(_ item: NSMenuItem?) {
+        guard let item, let items = menu?.items, let index = items.firstIndex(where: { $0 === item }) else {
+            return
+        }
+        selectItem(item, at: index)
+    }
 
     private func ensureMenu() -> NSMenu {
         if let menu { return menu }
@@ -3429,11 +5995,10 @@ open class NSPopUpButton: NSButton {
     }
 }
 
-open class NSPopUpButtonCell: NSObject {
-    public var menu: NSMenu? = NSMenu()
-    public var pullsDown: Bool = false
+open class NSPopUpButtonCell: NSCell, @unchecked Sendable {
     public var arrowPosition: ArrowPosition = .arrowAtBottom
     public enum ArrowPosition: UInt, Sendable { case noArrow, arrowAtCenter, arrowAtBottom }
+    public override init() { super.init() }
 }
 
 open class NSSearchField: NSTextField {
@@ -3446,6 +6011,7 @@ open class NSSearchField: NSTextField {
     public weak var searchDelegate: NSSearchFieldDelegate?
 }
 
+@preconcurrency @MainActor
 public protocol NSSearchFieldDelegate: NSTextFieldDelegate {
     func searchFieldDidStartSearching(_ sender: NSSearchField)
     func searchFieldDidEndSearching(_ sender: NSSearchField)
@@ -3462,7 +6028,8 @@ open class NSSplitView: NSView {
     public var isVertical: Bool = false
     public var arrangedSubviews: [NSView] = []
     public var dividerStyle: DividerStyle = .thick
-    public var dividerThickness: CGFloat {
+    public var safeAreaRect: NSRect { bounds }
+    open var dividerThickness: CGFloat {
         switch dividerStyle {
         case .thick:
             9
@@ -3472,7 +6039,8 @@ open class NSSplitView: NSView {
             10
         }
     }
-    public var holdingPriorityForSubviewAtIndex: (Int) -> Float = { _ in 250 }
+    open var dividerColor: NSColor { .separatorColor }
+    public var holdingPriorityForSubviewAtIndex: (Int) -> NSLayoutConstraint.Priority = { _ in .defaultLow }
     public var autosaveName: String?
     public func addArrangedSubview(_ v: NSView) {
         guard !arrangedSubviews.contains(where: { $0 === v }) else { return }
@@ -3488,6 +6056,9 @@ open class NSSplitView: NSView {
         } else {
             addSubview(v)
         }
+    }
+    public func insertArrangedSubview(_ v: AnyObject, at idx: Int) {
+        _ = (v, idx)
     }
     public func removeArrangedSubview(_ v: NSView) {
         arrangedSubviews.removeAll { $0 === v }
@@ -3541,6 +6112,9 @@ open class NSSplitView: NSView {
             cursor += subviewLength + dividerThickness
         }
     }
+    open func drawDivider(in rect: NSRect) {
+        _ = rect
+    }
     public enum DividerStyle: Int, Sendable { case thick = 1, thin = 2, paneSplitter = 3 }
 
     private func primaryLength(of view: NSView) -> CGFloat {
@@ -3571,12 +6145,20 @@ open class NSSplitView: NSView {
     }
 }
 
+@preconcurrency @MainActor
 public protocol NSSplitViewDelegate: AnyObject {
     func splitView(_ splitView: NSSplitView, canCollapseSubview: NSView) -> Bool
+    func splitView(_ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat
+    func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool
     func splitViewDidResizeSubviews(_ notification: Notification)
 }
 public extension NSSplitViewDelegate {
     func splitView(_ splitView: NSSplitView, canCollapseSubview: NSView) -> Bool { false }
+    func splitView(_ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        _ = (splitView, dividerIndex)
+        return proposedPosition
+    }
+    func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool { false }
     func splitViewDidResizeSubviews(_ notification: Notification) {}
 }
 
@@ -3603,8 +6185,22 @@ open class NSSplitViewController: NSViewController {
         i.viewController.removeFromParent()
     }
     public var splitView: NSSplitView = NSSplitView()
+
+    open func splitView(_ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        splitView.delegate?.splitView(splitView, constrainSplitPosition: proposedPosition, ofSubviewAt: dividerIndex) ?? proposedPosition
+    }
+
+    open func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool {
+        splitView.delegate?.splitView(splitView, shouldHideDividerAt: dividerIndex) ?? false
+    }
+
+    open func splitViewDidResizeSubviews(_ notification: Notification) {
+        splitView.delegate?.splitViewDidResizeSubviews(notification)
+    }
 }
 
+// Apple parity (#512).
+@preconcurrency @MainActor
 open class NSSplitViewItem: NSObject {
     public var viewController: NSViewController = NSViewController()
     public var behavior: Behavior = .default
@@ -3612,17 +6208,31 @@ open class NSSplitViewItem: NSObject {
     public var minimumThickness: CGFloat = -1
     public var maximumThickness: CGFloat = -1
     public var preferredThicknessFraction: CGFloat = -1
-    public var holdingPriority: Float = 250
+    public var holdingPriority: NSLayoutConstraint.Priority = .defaultLow
     public var titlebarSeparatorStyle: NSTitlebarSeparatorStyle = .automatic
     public var canCollapse: Bool = true
     public var canCollapseFromWindowResize: Bool = true
     public var isCollapsed: Bool = false
+    public var isSpringLoaded: Bool = false
     public var allowsFullHeightLayout: Bool = false
     public var automaticMaximumThickness: CGFloat = -1
     public enum Behavior: Int, Sendable { case `default`, sidebar, contentList, inspector }
     public enum CollapseBehavior: Int, Sendable { case `default`, preferResizingSplitViewWithFixedSiblings, preferResizingSiblingsWithFixedSplitView, useConstraints }
     public override init() { super.init() }
     public init(viewController: NSViewController) { super.init(); self.viewController = viewController }
+    public convenience init(sidebarWithViewController viewController: NSViewController) {
+        self.init(viewController: viewController)
+        self.behavior = .sidebar
+    }
+    public convenience init(contentListWithViewController viewController: NSViewController) {
+        self.init(viewController: viewController)
+        self.behavior = .contentList
+    }
+    public convenience init(inspectorWithViewController viewController: NSViewController) {
+        self.init(viewController: viewController)
+        self.behavior = .inspector
+    }
+    open func animator() -> Self { self }
     public static func sidebar(with viewController: NSViewController) -> NSSplitViewItem {
         let i = NSSplitViewItem(viewController: viewController); i.behavior = .sidebar; return i
     }
@@ -3640,15 +6250,31 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
 
 // MARK: - NSOutlineView / NSTableView
 
-@MainActor open class NSTableView: NSControl {
+open class NSTableView: NSControl {
     public static let selectionDidChangeNotification = Notification.Name("NSTableViewSelectionDidChangeNotification")
+    /// Auto row-height mode (WireGuard's LogViewController log table). No-op on Linux.
+    public var usesAutomaticRowHeights: Bool = false
+
+    /// Row-selection highlight style. WireGuard's TunnelDetail table uses `.none`
+    /// (no highlight on the read-only detail rows). Compile-stub (stored).
+    public enum SelectionHighlightStyle: Int, Sendable {
+        case none = -1, regular = 0, sourceList = 1
+    }
+    public var selectionHighlightStyle: SelectionHighlightStyle = .regular
 
     public weak var delegate: NSTableViewDelegate?
     public weak var dataSource: NSTableViewDataSource?
     public var headerView: NSTableHeaderView? = NSTableHeaderView()
     public var tableColumns: [NSTableColumn] = []
     public var rowHeight: CGFloat = 17
+    public var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     public var intercellSpacing: NSSize = NSSize(width: 3, height: 2)
+    /// Cells materialized into the live view tree by the Qt render pass
+    /// (NSTableView.quillMaterializeRowsIntoSubtree) — the shadow keeps cell views
+    /// in private caches, so rendering needs them promoted to `subviews`. Tracked
+    /// so a re-render clears the prior set instead of duplicating rows. Render-only.
+    public var quillMaterializedCells: [NSView] = []
+    public var quillMaterializedConstraints: [NSLayoutConstraint] = []
     public var allowsMultipleSelection: Bool = false
     public var allowsEmptySelection: Bool = true
     public var allowsColumnSelection: Bool = false
@@ -3669,10 +6295,10 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
     public var style: Style = .automatic
     public var floatsGroupRows: Bool = false
     public var doubleAction: Selector?
-    public var menu: NSMenu?
     public var sortDescriptors: [NSSortDescriptor] = []
     public var autosaveName: String?
     public var autosaveTableColumns: Bool = false
+    public var columnAutoresizingStyle: ColumnAutoresizingStyle = .uniformColumnAutoresizingStyle
 
     private struct CellKey: Hashable {
         var column: Int
@@ -3691,15 +6317,32 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
     }
     public enum RowSizeStyle: Int, Sendable { case `default` = -1, custom = 0, small, medium, large }
     public enum Style: Int, Sendable { case automatic, fullWidth, inset, sourceList, plain }
+    public enum ColumnAutoresizingStyle: Int, Sendable {
+        case noColumnAutoresizing = 0
+        case uniformColumnAutoresizingStyle = 1
+        case sequentialColumnAutoresizingStyle = 2
+        case reverseSequentialColumnAutoresizingStyle = 3
+        case lastColumnOnlyAutoresizingStyle = 4
+        case firstColumnOnlyAutoresizingStyle = 5
+    }
+
+    open override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        backgroundColor = .clear
+        enclosingScrollView?.drawsBackground = false
+    }
 
     public func reloadData() {
-        replaceLoadedRows(count: dataSource?.numberOfRows(in: self) ?? 0)
+        let rowCount = MainActor.assumeIsolated { dataSource?.numberOfRows(in: self) ?? 0 }
+        replaceLoadedRows(count: rowCount)
     }
 
     public func reloadData(forRowIndexes rowIndexes: IndexSet, columnIndexes: IndexSet) {
         for row in rowIndexes {
             if let rowView = cachedRowViews.removeValue(forKey: row) {
-                delegate?.tableView(self, didRemove: rowView, forRow: row)
+                if let delegate {
+                    MainActor.assumeIsolated { delegate.tableView(self, didRemove: rowView, forRow: row) }
+                }
             }
             if columnIndexes.isEmpty {
                 cachedCellViews.keys
@@ -3756,7 +6399,9 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
         }
         rowView.isSelected = selectedRowIndexes.contains(row)
         cachedRowViews[row] = rowView
-        delegate?.tableView(self, didAdd: rowView, forRow: row)
+        if let delegate {
+            MainActor.assumeIsolated { delegate.tableView(self, didAdd: rowView, forRow: row) }
+        }
         return rowView
     }
 
@@ -3824,7 +6469,9 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
 
         for row in removedRows {
             if let rowView = cachedRowViews[row] {
-                delegate?.tableView(self, didRemove: rowView, forRow: row)
+                if let delegate {
+                    MainActor.assumeIsolated { delegate.tableView(self, didRemove: rowView, forRow: row) }
+                }
             }
         }
         recacheRowViews { shiftedRowAfterRemoval(row: $0, removedRows: removedRows) }
@@ -3845,7 +6492,6 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
         clickedRow = clickedRow >= 0 ? movedRow(row: clickedRow, from: oldIndex, to: newIndex) : clickedRow
     }
     public func setDropRow(_ row: Int, dropOperation: DropOperation) {}
-    public func registerForDraggedTypes(_ types: [NSPasteboard.PasteboardType]) {}
     public func enumerateAvailableRowViews(_ block: (NSTableRowView, Int) -> Void) {
         for row in cachedRowViews.keys.sorted() {
             if let rowView = cachedRowViews[row] {
@@ -3854,11 +6500,35 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
         }
     }
 
+    public func noteHeightOfRows(withIndexesChanged indexes: IndexSet) {
+        _ = indexes
+    }
+
     public func row(for view: NSView) -> Int {
         if let row = cachedRowViews.first(where: { $0.value === view })?.key {
             return row
         }
         return cachedCellViews.first(where: { $0.value === view })?.key.row ?? -1
+    }
+
+    /// `row(at:)` — the row index under a point in the table's coordinates.
+    /// WireGuard's LogViewController uses it to detect scrolled-to-end.
+    /// Compile-stub (-1 = no row) until Qt-backed hit-testing lands.
+    open func row(at point: NSPoint) -> Int { -1 }
+    open func rect(ofRow row: Int) -> NSRect {
+        guard row >= 0, row < numberOfRows else { return .zero }
+        let y = CGFloat(row) * (rowHeight + intercellSpacing.height)
+        let delegateHeight = heightOfRow(row)
+        let height = delegateHeight > 0 ? delegateHeight : rowHeight
+        return NSRect(x: 0, y: y, width: bounds.width, height: height)
+    }
+    open func rows(in rect: NSRect) -> NSRange {
+        guard numberOfRows > 0 else { return NSRange(location: NSNotFound, length: 0) }
+        let stride = max(rowHeight + intercellSpacing.height, 1)
+        let start = max(0, Int(floor(rect.minY / stride)))
+        guard start < numberOfRows else { return NSRange(location: NSNotFound, length: 0) }
+        let end = min(numberOfRows, Int(ceil(rect.maxY / stride)))
+        return NSRange(location: start, length: max(0, end - start))
     }
 
     public func column(for view: NSView) -> Int {
@@ -3987,11 +6657,13 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
         }
         guard notify && oldSelection != rowIndexes else { return }
         let notification = Notification(name: Self.selectionDidChangeNotification, object: self)
-        if self is NSOutlineView,
-           let outlineDelegate = delegate as? NSOutlineViewDelegate {
-            outlineDelegate.outlineViewSelectionDidChange(notification)
-        } else {
-            delegate?.tableViewSelectionDidChange(notification)
+        MainActor.assumeIsolated {
+            if self is NSOutlineView,
+               let outlineDelegate = delegate as? NSOutlineViewDelegate {
+                outlineDelegate.outlineViewSelectionDidChange(notification)
+            } else {
+                delegate?.tableViewSelectionDidChange(notification)
+            }
         }
     }
 
@@ -4003,40 +6675,48 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
     }
 
     private func shouldSelectRow(_ row: Int) -> Bool {
-        if let outlineView = self as? NSOutlineView,
-           let item = outlineView.item(atRow: row),
-           let outlineDelegate = delegate as? NSOutlineViewDelegate {
-            return outlineDelegate.outlineView(outlineView, shouldSelectItem: item)
+        MainActor.assumeIsolated {
+            if let outlineView = self as? NSOutlineView,
+               let item = outlineView.item(atRow: row),
+               let outlineDelegate = delegate as? NSOutlineViewDelegate {
+                return outlineDelegate.outlineView(outlineView, shouldSelectItem: item)
+            }
+            return delegate?.tableView(self, shouldSelectRow: row) ?? true
         }
-        return delegate?.tableView(self, shouldSelectRow: row) ?? true
     }
 
     private func makeRowView(forRow row: Int) -> NSTableRowView? {
-        if let outlineView = self as? NSOutlineView,
-           let item = outlineView.item(atRow: row),
-           let outlineDelegate = delegate as? NSOutlineViewDelegate {
-            return outlineDelegate.outlineView(outlineView, rowViewForItem: item)
+        MainActor.assumeIsolated {
+            if let outlineView = self as? NSOutlineView,
+               let item = outlineView.item(atRow: row),
+               let outlineDelegate = delegate as? NSOutlineViewDelegate {
+                return outlineDelegate.outlineView(outlineView, rowViewForItem: item)
+            }
+            return delegate?.tableView(self, rowViewForRow: row)
         }
-        return delegate?.tableView(self, rowViewForRow: row)
     }
 
     private func makeCellView(forColumn column: Int, row: Int) -> NSView? {
         let tableColumn = tableColumns[column]
-        if let outlineView = self as? NSOutlineView,
-           let item = outlineView.item(atRow: row),
-           let outlineDelegate = delegate as? NSOutlineViewDelegate {
-            return outlineDelegate.outlineView(outlineView, viewFor: tableColumn, item: item)
+        return MainActor.assumeIsolated {
+            if let outlineView = self as? NSOutlineView,
+               let item = outlineView.item(atRow: row),
+               let outlineDelegate = delegate as? NSOutlineViewDelegate {
+                return outlineDelegate.outlineView(outlineView, viewFor: tableColumn, item: item)
+            }
+            return delegate?.tableView(self, viewFor: tableColumn, row: row)
         }
-        return delegate?.tableView(self, viewFor: tableColumn, row: row)
     }
 
     private func heightOfRow(_ row: Int) -> CGFloat {
-        if let outlineView = self as? NSOutlineView,
-           let item = outlineView.item(atRow: row),
-           let outlineDelegate = delegate as? NSOutlineViewDelegate {
-            return outlineDelegate.outlineView(outlineView, heightOfRowByItem: item)
+        MainActor.assumeIsolated {
+            if let outlineView = self as? NSOutlineView,
+               let item = outlineView.item(atRow: row),
+               let outlineDelegate = delegate as? NSOutlineViewDelegate {
+                return outlineDelegate.outlineView(outlineView, heightOfRowByItem: item)
+            }
+            return delegate?.tableView(self, heightOfRow: row) ?? 0
         }
-        return delegate?.tableView(self, heightOfRow: row) ?? 0
     }
 
     private func shiftedColumnSelection(afterRemovingColumnAt removedIndex: Int) -> IndexSet {
@@ -4064,11 +6744,28 @@ public enum NSTitlebarSeparatorStyle: Int, Sendable {
     public enum DropOperation: UInt, Sendable { case on, above }
 }
 
+/// Compat constraint for `NSTableView.dequeueReusableCell<T>()`, which constructs
+/// a fresh cell via `T()`. On macOS that compiles because NSView is an `@objc`
+/// class (the ObjC runtime guarantees `init()`); on Linux NSView is plain Swift,
+/// so constructing a generic class value needs a `required init()`. Rather than
+/// force `required init()` onto NSView (which would cascade to *every* NSView
+/// subclass repo-wide), the WireGuard reuse extension is lowered to constrain its
+/// cell type to `NSView & QuillReusableView`, and the handful of cell types it
+/// dequeues conform (each with a `required init()`). App-agnostic: any AppKit app
+/// whose `dequeueReusableCell` constructs `T()` reuses this.
+public protocol QuillReusableView: AnyObject {
+    init()
+}
+
 open class NSTableHeaderView: NSView {}
 open class NSTableRowView: NSView {
-    public var isSelected: Bool = false
-    public var isEmphasized: Bool = false
-    public var isGroupRowStyle: Bool = false
+    open var isSelected: Bool = false
+    open var isEmphasized: Bool = false
+    open var isGroupRowStyle: Bool = false
+    open var backgroundColor: NSColor = .clear
+    open func drawSelection(in dirtyRect: NSRect) {
+        _ = dirtyRect
+    }
 }
 open class NSTableCellView: NSView {
     public var textField: NSTextField?
@@ -4079,6 +6776,8 @@ open class NSTableCellView: NSView {
     public enum BackgroundStyle: Int, Sendable { case normal, emphasized, raised, lowered }
 }
 
+// Apple parity (#512).
+@preconcurrency @MainActor
 open class NSTableColumn: NSObject {
     public var identifier: NSUserInterfaceItemIdentifier
     public var title: String = ""
@@ -4101,7 +6800,8 @@ open class NSTableColumn: NSObject {
     }
 }
 
-@MainActor public protocol NSTableViewDelegate: AnyObject {
+@preconcurrency @MainActor
+public protocol NSTableViewDelegate: AnyObject {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView?
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat
@@ -4122,7 +6822,8 @@ public extension NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {}
 }
 
-@MainActor public protocol NSTableViewDataSource: AnyObject {
+@preconcurrency @MainActor
+public protocol NSTableViewDataSource: AnyObject {
     func numberOfRows(in tableView: NSTableView) -> Int
     func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any?
 }
@@ -4149,6 +6850,9 @@ open class NSOutlineView: NSTableView {
     public var autoresizesOutlineColumn: Bool = true
     public var outlineTableColumn: NSTableColumn?
     public var autosaveExpandedItems: Bool = false
+    public private(set) var dropItem: Any?
+    public private(set) var dropChildIndex: Int = -1
+    public private(set) var draggingSourceOperationMask: NSDragOperation = .every
 
     private var expandedItems: Set<OutlineItemKey> = []
     private var visibleItems: [VisibleOutlineItem] = []
@@ -4180,6 +6884,30 @@ open class NSOutlineView: NSTableView {
         reloadData()
     }
 
+    public func removeItems(
+        at indexes: IndexSet,
+        inParent parent: Any?,
+        withAnimation animationOptions: NSTableView.AnimationOptions = []
+    ) {
+        _ = (parent, animationOptions)
+        removeRows(at: indexes, withAnimation: [])
+        reloadData()
+    }
+
+    public func setDropItem(_ item: Any?, dropChildIndex index: Int) {
+        dropItem = item
+        dropChildIndex = index
+    }
+
+    public func setDraggingSourceOperationMask(_ mask: NSDragOperation, forLocal isLocal: Bool) {
+        _ = isLocal
+        draggingSourceOperationMask = mask
+    }
+
+    public func hideRows(at indexes: IndexSet, withAnimation animationOptions: NSTableView.AnimationOptions = []) {
+        _ = (indexes, animationOptions)
+    }
+
     public func expandItem(_ item: Any?) {
         expandItem(item, expandChildren: false)
     }
@@ -4191,9 +6919,13 @@ open class NSOutlineView: NSTableView {
             expandDescendants(of: item)
         }
         reloadData()
-        (delegate as? NSOutlineViewDelegate)?.outlineViewItemDidExpand(
-            Notification(name: Notification.Name("NSOutlineViewItemDidExpandNotification"), object: self)
-        )
+        if let outlineDelegate = delegate as? NSOutlineViewDelegate {
+            MainActor.assumeIsolated {
+                outlineDelegate.outlineViewItemDidExpand(
+                    Notification(name: Notification.Name("NSOutlineViewItemDidExpandNotification"), object: self)
+                )
+            }
+        }
     }
 
     public func collapseItem(_ item: Any?) {
@@ -4213,9 +6945,13 @@ open class NSOutlineView: NSTableView {
             collapseDescendants(of: item)
         }
         reloadData()
-        (delegate as? NSOutlineViewDelegate)?.outlineViewItemDidCollapse(
-            Notification(name: Notification.Name("NSOutlineViewItemDidCollapseNotification"), object: self)
-        )
+        if let outlineDelegate = delegate as? NSOutlineViewDelegate {
+            MainActor.assumeIsolated {
+                outlineDelegate.outlineViewItemDidCollapse(
+                    Notification(name: Notification.Name("NSOutlineViewItemDidCollapseNotification"), object: self)
+                )
+            }
+        }
     }
 
     public func isItemExpanded(_ item: Any?) -> Bool {
@@ -4248,12 +6984,16 @@ open class NSOutlineView: NSTableView {
     }
 
     public func numberOfChildren(ofItem item: Any?) -> Int {
-        max(0, outlineDataSource?.outlineView(self, numberOfChildrenOfItem: item) ?? 0)
+        MainActor.assumeIsolated {
+            max(0, outlineDataSource?.outlineView(self, numberOfChildrenOfItem: item) ?? 0)
+        }
     }
 
     public func child(_ index: Int, ofItem item: Any?) -> Any? {
         guard index >= 0 && index < numberOfChildren(ofItem: item) else { return nil }
-        return outlineDataSource?.outlineView(self, child: index, ofItem: item)
+        return MainActor.assumeIsolated {
+            outlineDataSource?.outlineView(self, child: index, ofItem: item)
+        }
     }
 
     public func selectRowIndexesInOutlineView(_ s: IndexSet) {
@@ -4272,7 +7012,9 @@ open class NSOutlineView: NSTableView {
 
     public func isExpandable(_ item: Any?) -> Bool {
         guard let item else { return false }
-        return outlineDataSource?.outlineView(self, isItemExpandable: item) ?? false
+        return MainActor.assumeIsolated {
+            outlineDataSource?.outlineView(self, isItemExpandable: item) ?? false
+        }
     }
 
     private func rebuildVisibleItems() {
@@ -4336,7 +7078,8 @@ open class NSOutlineView: NSTableView {
     }
 }
 
-@MainActor public protocol NSOutlineViewDelegate: NSTableViewDelegate {
+@preconcurrency @MainActor
+public protocol NSOutlineViewDelegate: NSTableViewDelegate {
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView?
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool
@@ -4357,7 +7100,8 @@ public extension NSOutlineViewDelegate {
     func outlineViewItemDidCollapse(_ notification: Notification) {}
 }
 
-@MainActor public protocol NSOutlineViewDataSource: NSTableViewDataSource {
+@preconcurrency @MainActor
+public protocol NSOutlineViewDataSource: NSTableViewDataSource {
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool
@@ -4372,8 +7116,12 @@ public extension NSOutlineViewDataSource {
 
 // MARK: - Document support
 
+// Apple parity (#512): NSDocument is @MainActor in the macOS SDK.
+@preconcurrency @MainActor
 open class NSDocument: NSObject {
-    public var fileURL: URL?
+    open class var autosavesInPlace: Bool { true }
+
+    open var fileURL: URL?
     public var fileType: String?
     public var fileModificationDate: Date?
     private var explicitDisplayName: String?
@@ -4381,9 +7129,14 @@ open class NSDocument: NSObject {
         get { explicitDisplayName ?? fileURL?.lastPathComponent ?? "" }
         set { explicitDisplayName = newValue.isEmpty ? nil : newValue }
     }
-    public var isDocumentEdited: Bool = false
+    private var documentEdited: Bool = false
+    open var isDocumentEdited: Bool {
+        documentEdited
+    }
     public var hasUnautosavedChanges: Bool = false
     public var windowControllers: [NSWindowController] = []
+    open var windowForSheet: NSWindow? { windowControllers.first?.window }
+    open var autosavingFileType: String? { nil }
     public weak var undoManager: UndoManager?
     private var changeCountDepth: Int = 0
 
@@ -4392,6 +7145,16 @@ open class NSDocument: NSObject {
         super.init()
         self.fileURL = url
         self.fileType = type
+    }
+    public init(for url: URL, withContentsOf contentsURL: URL, ofType typeName: String) throws {
+        super.init()
+        self.fileURL = url
+        self.fileType = typeName
+        _ = contentsURL
+    }
+    public func quillSetDocumentEdited(_ flag: Bool) {
+        documentEdited = flag
+        hasUnautosavedChanges = flag
     }
     open func makeWindowControllers() {}
     open func addWindowController(_ wc: NSWindowController) {
@@ -4417,13 +7180,29 @@ open class NSDocument: NSObject {
             windowController.close()
         }
     }
+    open func read(from url: URL, ofType typeName: String) throws {
+        _ = (url, typeName)
+    }
     open func read(from data: Data, ofType: String) throws {}
     open func data(ofType: String) throws -> Data { Data() }
     open func write(to url: URL, ofType: String) throws {}
+    open func write(
+        to url: URL,
+        ofType typeName: String,
+        for saveOperation: SaveOperationType,
+        originalContentsURL absoluteOriginalContentsURL: URL?
+    ) throws {
+        _ = (saveOperation, absoluteOriginalContentsURL)
+        try write(to: url, ofType: typeName)
+    }
     open func save(_ sender: Any?) { updateChangeCount(.changeCleared) }
     open func saveAs(_ sender: Any?) {}
     open func saveTo(_ sender: Any?) {}
     open func revertToSaved(_ sender: Any?) { updateChangeCount(.changeCleared) }
+    open func updateChangeCount(withToken changeCountToken: Any, for saveOperation: SaveOperationType) {
+        _ = (changeCountToken, saveOperation)
+        updateChangeCount(.changeCleared)
+    }
     open func updateChangeCount(_ change: ChangeType) {
         switch change {
         case .changeDone, .changeRedone, .changeReadOtherContents:
@@ -4433,30 +7212,74 @@ open class NSDocument: NSObject {
         case .changeCleared, .changeAutosaved:
             changeCountDepth = 0
         }
-        isDocumentEdited = changeCountDepth > 0
+        documentEdited = changeCountDepth > 0
         hasUnautosavedChanges = isDocumentEdited
     }
+    open func scheduleAutosaving() {}
+    open func autosave(withDelegate delegate: Any?, didAutosave didAutosaveSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
+        _ = (delegate, didAutosaveSelector, contextInfo)
+        updateChangeCount(.changeAutosaved)
+    }
+    open func presentedItemDidChange() {}
+    open func fileNameExtension(forType typeName: String, saveOperation: SaveOperationType) -> String? {
+        _ = saveOperation
+        return typeName
+    }
+    open func canClose(withDelegate delegate: Any?, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
+        if let pointer = contextInfo?.assumingMemoryBound(to: Bool.self) {
+            pointer.pointee = true
+        }
+        if let target = delegate as? QuillSelectorDispatching, let selector = shouldCloseSelector {
+            target.quillPerform(selector, with: self)
+        }
+    }
+    open func shouldCloseWindowController(
+        _ windowController: NSWindowController,
+        delegate: Any?,
+        shouldClose shouldCloseSelector: Selector?,
+        contextInfo: UnsafeMutableRawPointer?
+    ) {
+        _ = windowController
+        canClose(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
+    }
+    @discardableResult
+    open func presentError(_ error: any Error) -> Bool {
+        _ = error
+        return false
+    }
+    open func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        _ = item
+        return true
+    }
     public enum ChangeType: UInt, Sendable { case changeDone, changeUndone, changeRedone, changeCleared, changeReadOtherContents, changeAutosaved, changeDiscardable }
+    public enum SaveOperationType: UInt, Sendable {
+        case saveOperation
+        case saveAsOperation
+        case saveToOperation
+        case autosaveInPlaceOperation
+    }
 }
 
+// Apple parity (#512).
+@preconcurrency @MainActor
 open class NSDocumentController: NSObject {
     public static let shared = NSDocumentController()
     public var documents: [NSDocument] = []
     public var currentDocument: NSDocument?
     public var documentClassNames: [String] = []
-    public func addDocument(_ document: NSDocument) {
+    open func addDocument(_ document: NSDocument) {
         if !documents.contains(where: { $0 === document }) {
             documents.append(document)
         }
         currentDocument = document
     }
-    public func removeDocument(_ document: NSDocument) {
+    open func removeDocument(_ document: NSDocument) {
         documents.removeAll { $0 === document }
         if currentDocument === document {
             currentDocument = documents.last
         }
     }
-    public func openDocument(withContentsOf url: URL, display: Bool, completionHandler: @escaping (NSDocument?, Bool, Error?) -> Void) {
+    open func openDocument(withContentsOf url: URL, display: Bool, completionHandler: @escaping (NSDocument?, Bool, Error?) -> Void) {
         if let document = documents.first(where: { $0.fileURL == url }) {
             currentDocument = document
             if display {
@@ -4478,43 +7301,93 @@ open class NSDocumentController: NSObject {
             completionHandler(nil, false, error)
         }
     }
-    public func newDocument(_ sender: Any?) {}
-    public func openDocument(_ sender: Any?) {}
+
+    open func openDocument(withContentsOf url: URL, display: Bool) async throws -> (NSDocument, Bool) {
+        try await withCheckedThrowingContinuation { continuation in
+            openDocument(withContentsOf: url, display: display) { document, alreadyOpen, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: (document ?? NSDocument(), alreadyOpen))
+                }
+            }
+        }
+    }
+    open func reopenDocument(
+        for reopenURL: URL?,
+        withContentsOf contentsURL: URL,
+        display displayDocument: Bool,
+        completionHandler: @escaping (NSDocument?, Bool, Error?) -> Void
+    ) {
+        _ = reopenURL
+        openDocument(withContentsOf: contentsURL, display: displayDocument, completionHandler: completionHandler)
+    }
+
+    open func makeUntitledDocument(ofType typeName: String) throws -> NSDocument {
+        let document = NSDocument()
+        document.fileType = typeName
+        addDocument(document)
+        return document
+    }
+    open func newDocument(_ sender: Any?) {}
+    open func openDocument(_ sender: Any?) {}
+    open func closeAllDocuments(
+        withDelegate delegate: Any?,
+        didCloseAllSelector: Selector?,
+        contextInfo: UnsafeMutableRawPointer?
+    ) {
+        _ = (delegate, didCloseAllSelector, contextInfo)
+        for document in documents {
+            document.close()
+        }
+        documents.removeAll()
+        currentDocument = nil
+    }
+    @discardableResult
+    open func presentError(_ error: any Error) -> Bool {
+        _ = error
+        return false
+    }
 }
 
 // MARK: - NSHostingView / NSHostingController / NSViewRepresentable bridges
 
-public class NSHostingView<Content>: NSView {
+open class NSHostingView<Content>: NSView {
     public var rootView: Content
-    public init(rootView: Content) { self.rootView = rootView; super.init() }
+    public required init(rootView: Content) { self.rootView = rootView; super.init(frame: .zero) }
+    open override var fittingSize: NSSize {
+        let intrinsic = intrinsicContentSize
+        if intrinsic != .zero { return intrinsic }
+        if frame.size != .zero { return frame.size }
+        return NSSize(width: 640, height: 420)
+    }
+    public override init(frame: NSRect) {
+        fatalError("NSHostingView(frame:) requires a rootView")
+    }
+    /// Required NSCoding init (NSView's coder init is `required`). Like
+    /// `init(frame:)`, unsupported — a generic SwiftUI root view cannot be
+    /// unarchived.
+    public required init?(coder: NSCoder) {
+        fatalError("NSHostingView(coder:) requires a rootView")
+    }
 }
 
 public class NSHostingController<Content>: NSViewController {
     public var rootView: Content
-    public init(rootView: Content) { self.rootView = rootView; super.init() }
+    public init(rootView: Content) { self.rootView = rootView; super.init(nibName: nil, bundle: nil) }
 }
 
-// SwiftUI bridging protocols (these get re-exported by the SwiftUI shim
-// too — declared here so `import AppKit` alone is enough).
-public protocol NSViewRepresentable: AnyObject {
-    associatedtype NSViewType: NSView
-    func makeNSView(context: NSViewRepresentableContext<Self>) -> NSViewType
-    func updateNSView(_ nsView: NSViewType, context: NSViewRepresentableContext<Self>)
-}
-public protocol NSViewControllerRepresentable: AnyObject {
-    associatedtype NSViewControllerType: NSViewController
-    func makeNSViewController(context: NSViewControllerRepresentableContext<Self>) -> NSViewControllerType
-    func updateNSViewController(_ nsViewController: NSViewControllerType, context: NSViewControllerRepresentableContext<Self>)
-}
-public struct NSViewRepresentableContext<Coordinator> {
-    public let coordinator: Coordinator? = nil
-}
-public struct NSViewControllerRepresentableContext<Coordinator> {
-    public let coordinator: Coordinator? = nil
-}
+// NSViewRepresentable / NSViewControllerRepresentable moved to the SwiftUI
+// shim (Sources/SwiftUIShim/NSViewRepresentable.swift) — Apple ships them in
+// SwiftUI, not AppKit (`import AppKit` alone does not resolve them on macOS),
+// and the old AnyObject-constrained shape here rejected every real STRUCT
+// conformer (e.g. SolderScope's `struct MicroscopeView: NSViewRepresentable`).
+// SwiftUI re-exports AppKit, so SwiftUI-importing files see both worlds.
 
 // MARK: - NSStatusBar / NSStatusItem (menu-bar widgets)
 
+// Apple parity (#512).
+@preconcurrency @MainActor
 open class NSStatusBar: NSObject {
     public static let system = NSStatusBar()
     public func statusItem(withLength: CGFloat) -> NSStatusItem { NSStatusItem() }
@@ -4524,10 +7397,17 @@ open class NSStatusBar: NSObject {
     public var thickness: CGFloat = 22
 }
 
+// Apple parity (#512).
+@preconcurrency @MainActor
 open class NSStatusItem: NSObject {
     public var button: NSStatusBarButton? = NSStatusBarButton()
     public var menu: NSMenu?
     public var length: CGFloat = -1
+    /// Apple's status-item length sentinels live on NSStatusItem:
+    /// `squareLength` = square item matching the bar height; `variableLength`
+    /// = sized to content. WireGuard uses `NSStatusItem.squareLength`.
+    public static var squareLength: CGFloat { -2 }
+    public static var variableLength: CGFloat { -1 }
     public var visible: Bool = true
     public var behavior: Behavior = []
     public var autosaveName: String = ""
@@ -4579,6 +7459,7 @@ open class NSPopover: NSResponder {
     }
 }
 
+@preconcurrency @MainActor
 public protocol NSPopoverDelegate: AnyObject {
     func popoverWillShow(_ notification: Notification)
     func popoverDidShow(_ notification: Notification)
@@ -4601,10 +7482,6 @@ public extension NSNotification.Name {
     static let NSPopoverDidClose = NSNotification.Name(rawValue: "NSPopoverDidCloseNotification")
 }
 
-public enum NSRectEdge: UInt, Sendable {
-    case minX, minY, maxX, maxY
-}
-
 // MARK: - NSVisualEffectView / NSGlassEffectView
 
 open class NSVisualEffectView: NSView {
@@ -4614,6 +7491,7 @@ open class NSVisualEffectView: NSView {
     public var isEmphasized: Bool = false
     public var maskImage: NSImage?
     public enum Material: Int, Sendable {
+        case light = 0, dark = 1, ultraDark = 2
         case titlebar = 3, selection = 4, menu = 5, popover = 6, sidebar = 7, headerView = 10
         case sheet = 11, windowBackground = 12, hudWindow = 13, fullScreenUI = 15
         case toolTip = 17, contentBackground = 18, underWindowBackground = 21, underPageBackground = 22
@@ -4630,10 +7508,12 @@ open class NSGlassEffectView: NSView {
 
 // MARK: - NSAnimationContext
 
+// Apple parity (#512).
+@preconcurrency @MainActor
 open class NSAnimationContext: NSObject {
     public static var current: NSAnimationContext = NSAnimationContext()
     public var duration: TimeInterval = 0.25
-    public var timingFunction: Any?
+    public var timingFunction: CAMediaTimingFunction?
     public var allowsImplicitAnimation: Bool = false
     public var completionHandler: (() -> Void)?
     public static func runAnimationGroup(_ block: (NSAnimationContext) -> Void, completionHandler: (() -> Void)? = nil) {
@@ -4650,7 +7530,7 @@ open class NSAnimationContext: NSObject {
 // MARK: - NSHapticFeedback
 
 open class NSHapticFeedbackManager: NSObject {
-    public static func defaultPerformer() -> NSHapticFeedbackPerformer { _DefaultPerformer() }
+    public static var defaultPerformer: NSHapticFeedbackPerformer { _DefaultPerformer() }
 }
 public protocol NSHapticFeedbackPerformer: AnyObject {
     func perform(_ pattern: FeedbackPattern, performanceTime: PerformanceTime)
@@ -4666,7 +7546,14 @@ public enum NSHapticFeedbackPerformanceTime: Int, Sendable { case `default`, now
 // MARK: - NSSharingService / NSSound / NSItemProvider helpers / NSDraggingInfo
 
 open class NSSharingService: NSObject, @unchecked Sendable {
+    public var recipients: [String] = []
+    public var subject: String = ""
+
     public init?(named: NSSharingService.Name) {}
+    public func canPerform(withItems items: [Any]) -> Bool {
+        _ = items
+        return false
+    }
     public func perform(withItems: [Any]) {}
     public struct Name: RawRepresentable, Hashable, Sendable {
         public var rawValue: String
@@ -4678,19 +7565,105 @@ open class NSSharingService: NSObject, @unchecked Sendable {
     public static func sharingServices(forItems: [Any]) -> [NSSharingService] { [] }
 }
 
+open class NSSpeechSynthesizer: NSObject, @unchecked Sendable {
+    public init?(voice: String?) {
+        _ = voice
+        super.init()
+    }
+
+    public func startSpeaking(_ string: String) -> Bool {
+        _ = string
+        return false
+    }
+
+    public func stopSpeaking() {}
+}
+
 open class NSSound: NSObject, @unchecked Sendable {
-    public init?(named: String) {}
-    public init?(contentsOf: URL, byReference: Bool) {}
-    public init?(data: Data) {}
-    public func play() -> Bool { false }
-    public func stop() -> Bool { false }
+    private let quillPlayerID = UUID()
+
+    public init?(named: String) {
+        super.init()
+        QuillAudioPlayerService.shared.registerPlayer(
+            quillPlayerID,
+            source: .named(named)
+        )
+    }
+
+    public init?(contentsOf url: URL, byReference: Bool) {
+        super.init()
+        QuillAudioPlayerService.shared.registerPlayer(
+            quillPlayerID,
+            source: .url(url)
+        )
+    }
+
+    public init?(data: Data) {
+        super.init()
+        QuillAudioPlayerService.shared.registerPlayer(
+            quillPlayerID,
+            source: .data(byteCount: data.count)
+        )
+    }
+
+    public func play() -> Bool {
+        QuillAudioPlayerService.shared.play(playerID: quillPlayerID)
+    }
+
+    public func stop() -> Bool {
+        QuillAudioPlayerService.shared.stop(playerID: quillPlayerID)
+    }
 
     /// Phase B: emits the terminal bell character (BEL, \x07) to stderr.
     /// Most terminal emulators map this to either a flash or an audible
     /// tone depending on user preference, which is the closest Linux
     /// analogue to Apple's NSSound.beep() system alert.
     public static func beep() {
+        QuillAudioPlayerService.shared.beep()
         FileHandle.standardError.write(Data([0x07]))
+    }
+}
+
+open class NSDraggingItem: NSObject {
+    public let pasteboardWriter: Any
+    public init(pasteboardWriter: Any) {
+        self.pasteboardWriter = pasteboardWriter
+        super.init()
+    }
+    open func setDraggingFrame(_ frame: NSRect, contents: Any?) {
+        _ = (frame, contents)
+    }
+}
+
+open class NSDraggingSession: NSObject {
+    public var animatesToStartingPositionsOnCancelOrFail: Bool = true
+}
+
+public enum NSDraggingContext: Int, Sendable {
+    case outsideApplication
+    case withinApplication
+}
+
+public protocol NSDraggingSource: AnyObject {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint)
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint)
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation)
+}
+
+public extension NSDraggingSource {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        _ = (session, context)
+        return []
+    }
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        _ = (session, screenPoint)
+    }
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        _ = (session, screenPoint)
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        _ = (session, screenPoint, operation)
     }
 }
 
@@ -4698,6 +7671,7 @@ public protocol NSDraggingInfo: AnyObject {
     var draggingPasteboard: NSPasteboard { get }
     var draggingLocation: NSPoint { get }
     var draggingSource: Any? { get }
+    var draggingSourceOperationMask: NSDragOperation { get }
     var draggingSequenceNumber: Int { get }
     var draggingFormation: NSDraggingFormation { get set }
     var animatesToDestination: Bool { get set }
@@ -4719,7 +7693,26 @@ public struct NSDragOperation: OptionSet, Sendable {
 
 // MARK: - Accessibility
 
-open class NSAccessibility: NSObject {}
+open class NSAccessibility: NSObject {
+    public struct Role: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public init(_ rawValue: String) { self.rawValue = rawValue }
+        public init(stringLiteral value: String) { self.rawValue = value }
+        public static let textArea = Role(rawValue: "AXTextArea")
+    }
+
+    public struct Notification: RawRepresentable, Hashable, Sendable {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let valueChanged = Notification(rawValue: "NSAccessibilityValueChangedNotification")
+        public static let selectedTextChanged = Notification(rawValue: "NSAccessibilitySelectedTextChangedNotification")
+    }
+
+    public static func post(element: Any, notification: Notification) {
+        _ = (element, notification)
+    }
+}
 public protocol NSAccessibilityProtocol {}
 
 // MARK: - NSUserInterfaceItemIdentifier
@@ -4727,6 +7720,9 @@ public protocol NSAccessibilityProtocol {}
 public struct NSUserInterfaceItemIdentifier: RawRepresentable, Hashable, Sendable, ExpressibleByStringLiteral {
     public var rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    /// Apple's unlabeled convenience init (`NSUserInterfaceItemIdentifier("x")`),
+    /// used by WireGuard's table-column setup.
+    public init(_ rawValue: String) { self.rawValue = rawValue }
     public init(stringLiteral value: String) { self.rawValue = value }
 }
 
@@ -4739,8 +7735,16 @@ public struct NSWindowEnvironmentKey {
 
 // MARK: - NSCell (legacy, but referenced)
 
+// Apple parity (#512): Apple's NSCell is @MainActor (NSPopUpButtonCell
+// inherits). @unchecked Sendable retained — pre-existing deviation (Apple's
+// NSCell is not Sendable); inert under minimal checking and existing
+// cross-actor storage keeps compiling.
+@preconcurrency @MainActor
 open class NSCell: NSObject, @unchecked Sendable {
-    public override init() {}
+    // nonisolated: pure storage (empty), so isolated-and-nonisolated init
+    // paths alike can construct cells; also required to override NSObject's
+    // nonisolated init().
+    nonisolated public override init() {}
     public var title: String = ""
     public var stringValue: String = ""
     public var representedObject: Any?
@@ -4751,6 +7755,7 @@ open class NSCell: NSObject, @unchecked Sendable {
     public var lineBreakMode: NSLineBreakMode = .byWordWrapping
     public var truncatesLastVisibleLine: Bool = false
     public var wraps: Bool = false
+    public var usesSingleLineMode: Bool = false
     public var allowsMixedState: Bool = false
 }
 
@@ -4778,6 +7783,78 @@ open class NSXPCConnection: NSObject, @unchecked Sendable {
         public static let privileged = Options(rawValue: 1 << 12)
     }
 }
+
+public enum NSXPCConnectionError: Error, Sendable {
+    case serviceUnavailable
+    case missingReplyValue
+}
+
+public struct NSXPCServiceContinuation<Value>: @unchecked Sendable {
+    private let resume: @Sendable (Result<Value, Error>) -> Void
+
+    public init(_ resume: @escaping @Sendable (Result<Value, Error>) -> Void) {
+        self.resume = resume
+    }
+
+    public func resumingHandler(_ value: Value) {
+        resume(.success(value))
+    }
+
+    public func resumingHandler<Wrapped>(_ value: Wrapped?) where Value == Wrapped {
+        if let value {
+            resume(.success(value))
+        } else {
+            resume(.failure(NSXPCConnectionError.missingReplyValue))
+        }
+    }
+
+    public func resumingHandler(_ value: Value, _ error: Error?) {
+        if let error {
+            resume(.failure(error))
+        } else {
+            resume(.success(value))
+        }
+    }
+
+    public func resumingHandler<Wrapped>(_ value: Wrapped?, _ error: Error?) where Value == Wrapped {
+        if let error {
+            resume(.failure(error))
+        } else if let value {
+            resume(.success(value))
+        } else {
+            resume(.failure(NSXPCConnectionError.missingReplyValue))
+        }
+    }
+}
+
+public extension NSXPCConnection {
+    func withService<Service, Result>(
+        _ body: (Service) async throws -> Result
+    ) async rethrows -> Result? {
+        if let service = remoteObjectProxy() as? Service {
+            return try await body(service)
+        }
+        if let service = exportedObject as? Service {
+            return try await body(service)
+        }
+        return nil
+    }
+
+    func withContinuation<Service, Result>(
+        _ body: @escaping (Service, NSXPCServiceContinuation<Result>) -> Void
+    ) async throws -> Result {
+        try await withCheckedThrowingContinuation { continuation in
+            let service = (remoteObjectProxy() as? Service) ?? (exportedObject as? Service)
+            guard let service else {
+                continuation.resume(throwing: NSXPCConnectionError.serviceUnavailable)
+                return
+            }
+            body(service, NSXPCServiceContinuation<Result> { result in
+                continuation.resume(with: result)
+            })
+        }
+    }
+}
 open class NSXPCListenerEndpoint: NSObject, @unchecked Sendable {}
 open class NSXPCInterface: NSObject, @unchecked Sendable {
     public init(with: Any) {}
@@ -4787,16 +7864,25 @@ open class NSXPCInterface: NSObject, @unchecked Sendable {
 // MARK: - Globals
 
 public func NSHumanReadableCopyright() -> String { "" }
+@_disfavoredOverload
 public func NSFullUserName() -> String {
     ProcessInfo.processInfo.environment["USER"] ?? "user"
 }
-public func NSFindPanelAction() {}
 
-// MARK: - File handle availability notification helper used by some
-// IDE-shaped apps' subprocess plumbing
+public struct NSFindPanelAction: RawRepresentable, Hashable, Sendable {
+    public var rawValue: Int
 
-public extension NSNotification.Name {
-    static let NSFileHandleDataAvailable = NSNotification.Name(rawValue: "NSFileHandleDataAvailableNotification")
+    public init?(rawValue: Int) {
+        self.rawValue = rawValue
+    }
+
+    public static let showFindPanel = NSFindPanelAction(rawValue: 1)!
+    public static let next = NSFindPanelAction(rawValue: 2)!
+    public static let previous = NSFindPanelAction(rawValue: 3)!
+    public static let replaceAll = NSFindPanelAction(rawValue: 4)!
+    public static let replace = NSFindPanelAction(rawValue: 5)!
+    public static let replaceAndFind = NSFindPanelAction(rawValue: 6)!
+    public static let setFindString = NSFindPanelAction(rawValue: 7)!
 }
 
 #endif // os(Linux)

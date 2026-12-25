@@ -66,7 +66,9 @@ public struct QtBackend: RenderBackend {
 
         qtBackendTrace("run: before App init + scene render")
         let instance = A()
-        qtRenderScene(instance.body, app: app)
+        MainActor.assumeIsolated {
+            qtRenderScene(instance.body, app: app)
+        }
         qtBackendTrace("run: after scene render")
 
         // Pump Foundation RunLoop sources alongside Qt's loop in a later slice
@@ -90,12 +92,19 @@ func qtRenderScene<S: Scene>(_ scene: S, app: OpaquePointer) {
         return
     }
     if S.Body.self != Never.self {
-        qtRenderScene(scene.body, app: app)
+        MainActor.assumeIsolated {
+            qtRenderScene(scene.body, app: app)
+        }
     }
 }
 
 extension WindowGroup: QtWindowRenderable {
     func qtRender(app: OpaquePointer) {
+        guard launchesAtStartup else {
+            qtBackendTrace("WindowGroup.qtRender: deferred title=\(title)")
+            return
+        }
+
         qtBackendTrace("WindowGroup.qtRender: creating window")
         let window = qtOpaque(quill_qt_bridge_window_create(title))
 
@@ -108,9 +117,16 @@ extension WindowGroup: QtWindowRenderable {
         }
 
         qtBackendTrace("WindowGroup.qtRender: building root content view")
+        let previousEnvironment = getCurrentEnvironment()
+        var windowEnvironment = previousEnvironment
+        let windowID = Int(bitPattern: qtHandle(window))
+        windowEnvironment.windowID = windowID
+        setCurrentEnvironment(windowEnvironment)
+        defer { setCurrentEnvironment(previousEnvironment) }
         let content = qtRenderView(self.content)
         qtBackendTrace("WindowGroup.qtRender: root content view built")
         quill_qt_bridge_window_set_content(qtHandle(window), qtHandle(content))
+        qtInstallKeyboardShortcutDispatcher(on: window, windowID: windowID)
         // Root content fills the window's client area.
         quill_qt_bridge_widget_set_geometry(
             qtHandle(content), 0, 0, Int32(width), Int32(height)

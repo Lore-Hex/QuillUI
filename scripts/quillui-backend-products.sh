@@ -7,8 +7,6 @@ quillui_backend_app_products() {
   # backend parity loops. Support tools, generated external packages, smoke
   # fixtures, and demos stay out of this roster.
   printf '%s\n' \
-    quill-enchanted \
-    quill-enchanted-upstream-slice \
     quill-icecubes \
     quill-netnewswire \
     quill-codeedit \
@@ -23,7 +21,6 @@ quillui_backend_generic_qt_app_products() {
   # compiled with QUILLUI_LINUX_BACKEND=qt. Keep this in one roster so generic
   # Qt interaction coverage cannot drift app-by-app.
   printf '%s\n' \
-    quill-enchanted-upstream-slice \
     quill-icecubes \
     quill-netnewswire \
     quill-codeedit \
@@ -37,7 +34,6 @@ quillui_backend_generic_gtk_list_selection_app_products() {
   # environment keys. Signal and Telegram keep ChatKit-specific verifier rows;
   # canonical Enchanted and WireGuard keep richer app-specific semantic rows.
   printf '%s\n' \
-    quill-enchanted-upstream-slice \
     quill-icecubes \
     quill-netnewswire \
     quill-codeedit \
@@ -407,19 +403,7 @@ quillui_backend_interaction_extra_mode_matrix() {
     quill-wireguard qt import-paste \
     quill-wireguard qt import-file \
     quill-wireguard qt import-invalid-paste \
-    quill-wireguard qt import-invalid-file \
-    quill-enchanted gtk composer-typed \
-    quill-enchanted qt composer-typed \
-    quill-enchanted gtk new-chat \
-    quill-enchanted qt new-chat \
-    quill-enchanted gtk message-sent \
-    quill-enchanted qt message-sent \
-    quill-enchanted gtk message-sent-keyboard \
-    quill-enchanted qt message-sent-keyboard \
-    quill-enchanted gtk clear-all \
-    quill-enchanted qt clear-all \
-    quill-enchanted gtk list-selection \
-    quill-enchanted qt list-selection
+    quill-wireguard qt import-invalid-file
 
   local product
   while IFS= read -r product; do
@@ -443,7 +427,36 @@ quillui_backend_generated_app_products() {
   # but they still need the same requested-backend parity coverage once
   # assembled into their temporary SwiftPM packages.
   printf '%s\n' \
-    quill-enchanted-linux
+    quill-enchanted-linux \
+    quill-code-desktop-linux
+}
+
+quillui_backend_generated_app_build_specs() {
+  # PRODUCT PROFILE SOURCE_APP SOURCE_SUBDIR APP_TYPE ENTRY_TARGET WORKDIR_ENV_NAMES
+  # Keep external app build metadata here so smoke/profiling tooling can build
+  # vendored app source through the generic SwiftUI Linux builder without
+  # product-specific shell blocks.
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    quill-enchanted-linux enchanted-full-source enchanted Enchanted EnchantedApp "" QUILLUI_ENCHANTED_BUILD_WORKDIR,QUILLUI_QUILL_CHAT_BUILD_WORKDIR \
+    quill-chat-linux enchanted-full-source enchanted Enchanted EnchantedApp "" QUILLUI_ENCHANTED_BUILD_WORKDIR,QUILLUI_QUILL_CHAT_BUILD_WORKDIR \
+    quill-code-desktop-linux generic-swiftui quillcode "" QuillCodeDesktopApp quill-code-desktop QUILLUI_QUILLCODE_BUILD_WORKDIR
+}
+
+quillui_backend_generated_app_build_spec_for_product() {
+  local candidate="$1"
+  local row
+  local product
+
+  while IFS= read -r row; do
+    product="${row%%$'\t'*}"
+    [[ -n "$product" ]] || continue
+    if [[ "$product" == "$candidate" ]]; then
+      printf '%s\n' "$row"
+      return 0
+    fi
+  done < <(quillui_backend_generated_app_build_specs)
+
+  return 1
 }
 
 quillui_backend_generated_app_matrix() {
@@ -558,8 +571,35 @@ quillui_backend_quill_chat_interaction_verify_product() {
     *:settings-endpoint-typed)
       verify_product="quill-chat-linux-mac-reference-settings-endpoint-typed"
       ;;
+    *:settings-bearer-token-typed)
+      verify_product="quill-chat-linux-mac-reference-settings-bearer-token-typed"
+      ;;
+    *:settings-ping-interval-typed)
+      verify_product="quill-chat-linux-mac-reference-settings-ping-interval-typed"
+      ;;
+    *:settings-default-model-selected)
+      verify_product="quill-chat-linux-mac-reference-settings-default-model-selected"
+      ;;
+    *:settings-delete-confirmation)
+      verify_product="quill-chat-linux-mac-reference-settings-delete-confirmation"
+      ;;
+    *:settings-delete-confirmed)
+      verify_product="quill-chat-linux-mac-reference-settings-panel"
+      ;;
     *:completions-panel)
-      verify_product="quill-chat-linux-mac-reference-completions-panel"
+      verify_product="quill-chat-linux-mac-reference-completions-panel-visible"
+      ;;
+    *:completions-new-sheet)
+      verify_product="quill-chat-linux-mac-reference-completions-new-sheet"
+      ;;
+    *:completions-save)
+      verify_product="quill-chat-linux-mac-reference-completions-saved"
+      ;;
+    *:completions-edit-save)
+      verify_product="quill-chat-linux-mac-reference-completions-edited"
+      ;;
+    *:completions-delete)
+      verify_product="quill-chat-linux-mac-reference-completions-deleted"
       ;;
     *:history-selection)
       verify_product="quill-chat-linux-mac-reference-history-selection"
@@ -570,11 +610,32 @@ quillui_backend_quill_chat_interaction_verify_product() {
     *:markdown-transcript-selection)
       verify_product="quill-chat-linux-mac-reference-markdown-transcript-selection"
       ;;
-    *:long-transcript-selection)
+    *:message-hover-actions)
+      verify_product="quill-chat-linux-mac-reference-message-hover-actions"
+      ;;
+    *:long-transcript-selection|*:long-transcript-auto-selection)
       verify_product="quill-chat-linux-mac-reference-long-transcript-selection"
       ;;
     *:prompt-send)
       verify_product="quill-chat-linux-mac-reference-prompt-send"
+      ;;
+    *:composer-send)
+      verify_product="quill-chat-linux-mac-reference-composer-send"
+      ;;
+    *:attachment-send|*:image-attachment-send)
+      verify_product="quill-chat-linux-mac-reference-attachment-send"
+      ;;
+    *:new-chat)
+      verify_product="quill-chat-linux-mac-reference-new-chat"
+      ;;
+    *:copy-chat)
+      verify_product="quill-chat-linux-mac-reference-copy-chat"
+      ;;
+    *:copy-chat-json)
+      verify_product="quill-chat-linux-mac-reference-copy-chat-json"
+      ;;
+    *:toolbar-model-selected)
+      verify_product="quill-chat-linux-mac-reference-toolbar-model-selected"
       ;;
     *)
       verify_product="quill-chat-linux-toolbar-menu"
@@ -585,6 +646,34 @@ quillui_backend_quill_chat_interaction_verify_product() {
   esac
 
   printf '%s\n' "$verify_product"
+}
+
+quillui_backend_quill_chat_mac_reference_interaction_modes() {
+  printf '%s\n' \
+    settings-panel \
+    alert-settings-panel \
+    settings-endpoint-typed \
+    settings-bearer-token-typed \
+    settings-ping-interval-typed \
+    settings-default-model-selected \
+    settings-delete-confirmation \
+    completions-panel \
+    completions-new-sheet \
+    completions-save \
+    completions-edit-save \
+    completions-delete \
+    new-chat \
+    toolbar-model-selected \
+    prompt-send \
+    attachment-send \
+    copy-chat \
+    copy-chat-json \
+    history-selection \
+    transcript-selection \
+    markdown-transcript-selection \
+    message-hover-actions \
+    long-transcript-auto-selection \
+    settings-delete-confirmed
 }
 
 quillui_backend_wireguard_interaction_verify_product() {
@@ -738,13 +827,15 @@ quillui_backend_profile_products() {
 quillui_backend_product_list_contains() {
   local candidate="$1"
   local list_command="$2"
+  local product_rows
   local product
 
-  while IFS= read -r product; do
+  product_rows="$("$list_command")" || return $?
+  while IFS= read -r product || [[ -n "$product" ]]; do
     if [[ "$candidate" == "$product" ]]; then
       return 0
     fi
-  done < <("$list_command")
+  done <<< "$product_rows"
 
   return 1
 }
@@ -978,6 +1069,7 @@ quillui_alias_backend_profile_env() {
   quillui_alias_env QUILLUI_BACKEND_SCREEN_SIZE QUILLUI_GTK_SCREEN_SIZE QUILLUI_QT_SCREEN_SIZE QUILLUI_GTK_PROFILE_SCREEN_SIZE QUILLUI_QT_PROFILE_SCREEN_SIZE
   quillui_alias_env QUILLUI_BACKEND_PROFILE_SCREEN_SIZE QUILLUI_GTK_PROFILE_SCREEN_SIZE QUILLUI_QT_PROFILE_SCREEN_SIZE QUILLUI_GTK_SCREEN_SIZE QUILLUI_QT_SCREEN_SIZE
   quillui_alias_env QUILLUI_BACKEND_PROFILE_MAX_CPU_PCT QUILLUI_GTK_PROFILE_MAX_CPU_PCT QUILLUI_QT_PROFILE_MAX_CPU_PCT
+  quillui_alias_env QUILLUI_BACKEND_PROFILE_MAX_CPU_INITIAL_PCT QUILLUI_GTK_PROFILE_MAX_CPU_INITIAL_PCT QUILLUI_QT_PROFILE_MAX_CPU_INITIAL_PCT
   quillui_alias_env QUILLUI_BACKEND_PROFILE_MAX_RSS_KB QUILLUI_GTK_PROFILE_MAX_RSS_KB QUILLUI_QT_PROFILE_MAX_RSS_KB
   quillui_alias_env QUILLUI_BACKEND_PROFILE_MAX_STARTUP_MS QUILLUI_GTK_PROFILE_MAX_STARTUP_MS QUILLUI_QT_PROFILE_MAX_STARTUP_MS
   quillui_alias_backend_common_env
@@ -988,7 +1080,7 @@ quillui_backend_for_product() {
     quill-qt-interaction-smoke)
       echo "qt"
       ;;
-    quill-gtk-interaction-smoke|quill-enchanted-linux|quill-chat-linux)
+    quill-gtk-interaction-smoke|quill-enchanted-linux|quill-chat-linux|quill-code-desktop-linux)
       echo "gtk"
       ;;
     *)
@@ -1316,6 +1408,46 @@ quillui_backend_validate_product_rosters() {
   quillui_backend_validate_disjoint_product_rosters "generated-apps" quillui_backend_generated_app_products "smoke-products" quillui_backend_smoke_products || return $?
 }
 
+quillui_backend_validate_generated_app_build_specs() {
+  local product
+  local profile
+  local source_app
+  local source_subdir
+  local app_type
+  local entry_target
+  local workdir_env_names
+  local extra
+  local field_separator=$'\037'
+  local row
+  local split_row
+  local seen_keys=$'\n'
+
+  while IFS= read -r row; do
+    split_row="${row//$'\t'/$field_separator}"
+    IFS="$field_separator" read -r product profile source_app source_subdir app_type entry_target workdir_env_names extra <<< "$split_row"
+    [[ -n "$product" || -n "$profile" || -n "$source_app" || -n "$source_subdir" || -n "$app_type" || -n "$entry_target" || -n "$workdir_env_names" || -n "${extra:-}" ]] || continue
+    if [[ -n "${extra:-}" ]]; then
+      echo "generated-app-build-specs row has too many columns: $product	$profile	$source_app	$source_subdir	$app_type	$entry_target	$workdir_env_names	$extra" >&2
+      return 65
+    fi
+    if [[ -z "$profile" || -z "$source_app" || -z "$app_type" ]]; then
+      echo "generated-app-build-specs contains an incomplete row: $product	$profile	$source_app	$source_subdir	$app_type	$entry_target	$workdir_env_names" >&2
+      return 65
+    fi
+    quillui_backend_build_stamp_product_name "$product" >/dev/null || return $?
+    quillui_backend_validate_unique_key "$seen_keys" "$product" "generated-app-build-specs" || return $?
+    seen_keys="${seen_keys}${product}"$'\n'
+  done < <(quillui_backend_generated_app_build_specs)
+
+  while IFS= read -r product; do
+    [[ -n "$product" ]] || continue
+    if ! quillui_backend_generated_app_build_spec_for_product "$product" >/dev/null; then
+      echo "generated-apps product lacks generated-app-build-specs row: $product" >&2
+      return 65
+    fi
+  done < <(quillui_backend_generated_app_products)
+}
+
 quillui_backend_validate_app_backend_ids() {
   local backend
   local normalized_backend
@@ -1574,6 +1706,7 @@ quillui_backend_validate_interaction_extra_mode_backend_parity() {
 
 quillui_backend_validate_integrity() {
   quillui_backend_validate_product_rosters || return $?
+  quillui_backend_validate_generated_app_build_specs || return $?
   quillui_backend_validate_app_backend_ids || return $?
   quillui_backend_validate_product_native_runtime_backends || return $?
   quillui_backend_validate_fixed_app_backend_overrides || return $?
@@ -1687,6 +1820,9 @@ Commands:
   interaction-extra-mode-runtime-matrix
                                   List PRODUCT<TAB>BACKEND<TAB>RUNTIME<TAB>MODE<TAB>INTERACTION rows.
   generated-apps                  List generated external app products covered by backend parity smoke.
+  generated-app-build-specs       List generated app build metadata rows.
+  generated-app-build-spec PRODUCT
+                                  Print build metadata for one generated app product.
   generated-app-matrix            List PRODUCT<TAB>BACKEND rows for generated external apps.
   generated-app-runtime-matrix    List PRODUCT<TAB>BACKEND<TAB>RUNTIME<TAB>MODE rows for generated external apps.
   gtk-apps                        Legacy alias for backend-apps.
@@ -1714,6 +1850,8 @@ Commands:
                                   Print the screenshot verifier product for a visual app row.
   app-interaction-verify-product PRODUCT BACKEND MODE
                                   Print the screenshot verifier product for an app interaction row.
+  quill-chat-mac-reference-interaction-modes
+                                  List Quill Chat real-source Mac-reference interaction modes.
   profile-products                List app and launch-smoke products for profile budgets.
   profile-matrix                  List PRODUCT<TAB>BACKEND rows for profile budgets.
   profile-runtime-matrix          List PRODUCT<TAB>BACKEND<TAB>RUNTIME<TAB>MODE rows for profile budgets.
@@ -1790,6 +1928,19 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
       ;;
     generated-apps)
       quillui_backend_generated_app_products
+      ;;
+    generated-app-build-specs)
+      quillui_backend_generated_app_build_specs
+      ;;
+    generated-app-build-spec)
+      if [[ $# -ne 2 ]]; then
+        quillui_backend_products_usage
+        exit 64
+      fi
+      if ! quillui_backend_generated_app_build_spec_for_product "$2"; then
+        echo "No generated app build spec for $2." >&2
+        exit 1
+      fi
       ;;
     generated-app-matrix)
       quillui_backend_generated_app_matrix
@@ -1873,6 +2024,9 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
         echo "No app interaction verifier product for $2/$3/$4." >&2
         exit 1
       fi
+      ;;
+    quill-chat-mac-reference-interaction-modes)
+      quillui_backend_quill_chat_mac_reference_interaction_modes
       ;;
     profile-products)
       quillui_backend_profile_products

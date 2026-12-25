@@ -10,10 +10,22 @@ public struct Animation: Equatable {
 
     public let curve: Curve
     public let duration: Double
+    public let delay: Double
+    public let repeatsForever: Bool
+    public let autoreverses: Bool
 
-    public init(curve: Curve = .easeInOut, duration: Double = 0.35) {
+    public init(
+        curve: Curve = .easeInOut,
+        duration: Double = 0.35,
+        delay: Double = 0,
+        repeatsForever: Bool = false,
+        autoreverses: Bool = true
+    ) {
         self.curve = curve
         self.duration = duration
+        self.delay = delay
+        self.repeatsForever = repeatsForever
+        self.autoreverses = autoreverses
     }
 
     public static let `default` = Animation()
@@ -27,6 +39,14 @@ public struct Animation: Equatable {
     public static func easeIn(duration: Double) -> Animation { Animation(curve: .easeIn, duration: duration) }
     public static func easeOut(duration: Double) -> Animation { Animation(curve: .easeOut, duration: duration) }
     public static func easeInOut(duration: Double) -> Animation { Animation(curve: .easeInOut, duration: duration) }
+    public static func spring(
+        response: Double,
+        dampingFraction: Double,
+        blendDuration: Double = 0
+    ) -> Animation {
+        _ = dampingFraction
+        return Animation(curve: .spring, duration: response, delay: blendDuration)
+    }
 }
 
 /// A view with an opacity applied.
@@ -90,6 +110,11 @@ extension View {
     /// Apply a scale transform with independent x and y factors.
     public func scaleEffect(x: Double = 1, y: Double = 1) -> ScaleEffectView<Self> {
         ScaleEffectView(content: self, scaleX: x, scaleY: y)
+    }
+
+    public func scaleEffect(x: Double = 1, y: Double = 1, anchor: UnitPoint) -> ScaleEffectView<Self> {
+        _ = anchor
+        return ScaleEffectView(content: self, scaleX: x, scaleY: y)
     }
 
     /// Associate an animation with this view. Changes to the view's properties
@@ -259,6 +284,15 @@ public func withAnimation(_ animation: Animation = .default, _ body: () -> Void)
     // Note: pendingAnimation is NOT cleared here — it persists until
     // the next rebuild consumes it, because the rebuild is deferred
     // via PostMessage/g_idle_add and runs after withAnimation returns.
+}
+
+public func withAnimation(
+    _ animation: Animation = .default,
+    _ body: () -> Void,
+    completion: () -> Void
+) {
+    withAnimation(animation, body)
+    completion()
 }
 
 /// Consume the pending animation (called by backends during rebuild).

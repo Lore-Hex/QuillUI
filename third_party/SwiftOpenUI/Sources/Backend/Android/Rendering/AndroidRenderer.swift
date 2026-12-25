@@ -474,6 +474,15 @@ extension ForegroundColorView: AndroidRenderable {
     }
 }
 
+extension OptionalForegroundColorView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        guard let color else {
+            return androidRenderView(content)
+        }
+        return androidRenderView(content.foregroundColor(color))
+    }
+}
+
 extension BackgroundView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         if let color = background as? Color {
@@ -749,7 +758,7 @@ extension SheetModifierView: AndroidRenderable {
             let sheetNode = RenderNode(type: "sheet")
             let nodeId = androidPushChild(typeTag: "sheet")
             sheetNode.id = nodeId
-            sheetNode.children = [androidRenderView(sheetContent)]
+            sheetNode.children = [androidRenderView(sheetContent())]
             androidPopChild()
             
             // Register a dismissal action

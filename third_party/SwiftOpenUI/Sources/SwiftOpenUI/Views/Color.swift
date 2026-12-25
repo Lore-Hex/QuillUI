@@ -1,8 +1,10 @@
+import Foundation
+
 /// A color value for use with `.foregroundColor()`, `.background()`, `.border()`.
 ///
 /// Supports hex strings, RGB/RGBA components, fractional components,
 /// and an `.opacity()` modifier.
-public struct Color: Equatable, View, PrimitiveView {
+public struct Color: Equatable, Hashable, Sendable {
     public typealias Body = Never
 
     /// Red component (0.0–1.0).
@@ -25,11 +27,15 @@ public struct Color: Equatable, View, PrimitiveView {
     }
 
     /// Create a color from integer RGB components (0–255).
-    public init(red: Int, green: Int, blue: Int, alpha: Int = 255) {
-        self.red = Double(Self.clamp255(red)) / 255.0
-        self.green = Double(Self.clamp255(green)) / 255.0
-        self.blue = Double(Self.clamp255(blue)) / 255.0
-        self.alpha = Double(Self.clamp255(alpha)) / 255.0
+    ///
+    /// SwiftUI's `Color(red:green:blue:)` is fractional. Keeping 8-bit
+    /// components on distinct labels avoids hijacking real SwiftUI source
+    /// such as `Color(red: 187 / 255, green: 59 / 255, blue: 226 / 255)`.
+    public init(red8: Int, green8: Int, blue8: Int, alpha8: Int = 255) {
+        self.red = Double(Self.clamp255(red8)) / 255.0
+        self.green = Double(Self.clamp255(green8)) / 255.0
+        self.blue = Double(Self.clamp255(blue8)) / 255.0
+        self.alpha = Double(Self.clamp255(alpha8)) / 255.0
     }
 
     /// Create a color from a hex string (e.g., "#FF0000" or "#FF000080").
@@ -81,6 +87,14 @@ public struct Color: Equatable, View, PrimitiveView {
         Color(red: red, green: green, blue: blue, opacity: value)
     }
 
+    public var gradient: LinearGradient {
+        LinearGradient(
+            colors: [opacity(0.82), self],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
     // MARK: - Named colors
 
     public static let red = Color(red: 1.0, green: 0.0, blue: 0.0)
@@ -99,9 +113,32 @@ public struct Color: Equatable, View, PrimitiveView {
     public static let mint = Color(red: 0.0, green: 0.780, blue: 0.745)
     public static let teal = Color(red: 0.188, green: 0.690, blue: 0.780)
     public static let indigo = Color(red: 0.345, green: 0.337, blue: 0.839)
+    public static let amber = Color(red: 1.000, green: 0.690, blue: 0.180)
+    public static let scarlet = Color(red: 0.930, green: 0.200, blue: 0.230)
+    public static let steel = Color(red: 0.360, green: 0.430, blue: 0.520)
 
-    public static let primary = Color.black
-    public static let secondary = Color.gray
+    /// Process-wide scheme for semantic colors. QuillOS sets
+    /// QUILLUI_COLOR_SCHEME=dark for apps whose macOS appearance is dark
+    /// (video/imaging tools like SolderScope); defaults to light, matching
+    /// the historical hardcoded values.
+    public static let quillPrefersDarkScheme: Bool =
+        ProcessInfo.processInfo.environment["QUILLUI_COLOR_SCHEME"]?.lowercased() == "dark"
+
+    public static var primary: Color {
+        quillPrefersDarkScheme ? Color(red: 1.0, green: 1.0, blue: 1.0) : .black
+    }
+    public static var secondary: Color {
+        quillPrefersDarkScheme ? Color(red: 0.682, green: 0.682, blue: 0.698) : .gray
+    }
+    public static var tertiary: Color {
+        quillPrefersDarkScheme ? Color(red: 0.541, green: 0.541, blue: 0.561) : Color(red: 0.72, green: 0.72, blue: 0.74)
+    }
+    public static var quaternary: Color {
+        quillPrefersDarkScheme ? Color(red: 0.431, green: 0.431, blue: 0.451) : Color(red: 0.82, green: 0.82, blue: 0.84)
+    }
+    public static var separator: Color {
+        quillPrefersDarkScheme ? Color(red: 0.275, green: 0.275, blue: 0.290) : Color(red: 0.835, green: 0.835, blue: 0.855)
+    }
 
     // MARK: - Helpers
 
@@ -120,3 +157,10 @@ public struct Color: Equatable, View, PrimitiveView {
     private static func clamp01(_ v: Double) -> Double { min(max(v, 0), 1) }
     private static func clamp255(_ v: Int) -> Int { min(max(v, 0), 255) }
 }
+
+// View conformance lives in an extension (Apple declares it the same
+// way for primitive value views): protocol-isolation inference applies
+// only to conformances declared on the type itself, so statics like
+// Color.accentColor stay nonisolated and remain usable as default
+// argument values in nonisolated app code (IceCubes ToastCenter).
+extension Color: View, PrimitiveView {}

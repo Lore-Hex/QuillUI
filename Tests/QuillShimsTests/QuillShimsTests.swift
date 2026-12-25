@@ -60,8 +60,8 @@ import SwiftUI
 import Combine
 import AsyncAlgorithms
 import Carbon
-import CoreGraphics
 import Security
+import UniformTypeIdentifiers
 import AVFoundation
 import Speech
 import ApplicationServices
@@ -83,6 +83,7 @@ import OllamaKit
 import Sparkle
 import IOKit
 import KeychainSwift
+import SearchKit
 
 final class LinuxCompatibilityProductsTests: XCTestCase {
     // The point of these tests is link-time: each `import` plus a
@@ -104,17 +105,71 @@ final class LinuxCompatibilityProductsTests: XCTestCase {
     }
 
     func testCarbonShim() {
-        // `Sources/Carbon/Carbon.swift` only exposes a placeholder
-        // enum so the module is non-empty.
         _ = CarbonCompatibility.self
+        XCTAssertEqual(kVK_PageUp, 116)
+        XCTAssertEqual(kVK_PageDown, 121)
     }
 
     func testApplicationServicesShim() {
         XCTAssertFalse(AXIsProcessTrustedWithOptions(nil))
     }
 
+    func testQuillShimsReexportsQuillKitAliases() {
+        XCTAssertTrue(Accessibility.shared === QuillAccessibilityService.shared)
+        let hotkey = HotkeyCombination(keyBase: [.command], key: 0x09) {}
+        XCTAssertEqual(hotkey.keyBase, [KeyBase.command])
+        XCTAssertEqual(hotkey.key, 0x09)
+        XCTAssertEqual(UInt16.kVK_ANSI_V, 0x09)
+        XCTAssertEqual(CGKeyCode.kVK_ANSI_V, 0x09)
+    }
+
+    func testQuillClosureFilterAvoidsPredicateOverloadAmbiguity() {
+        let values = quillClosureFilter(["SF Mono", "Inter", "MonoLisa"]) { value in
+            value.contains("Mono")
+        }
+        XCTAssertEqual(values, ["SF Mono", "MonoLisa"])
+    }
+
     func testServiceManagementShim() {
         _ = SMAppService.self
+    }
+
+    func testAppleFoundationAndSecurityCompileAliases() {
+        XCTAssertEqual(Security.noErr, Security.errSecSuccess)
+
+        var object: AnyObject?
+        withUnsafeMutablePointer(to: &object) { pointer in
+            let autoreleasing: AutoreleasingUnsafeMutablePointer<AnyObject?> = pointer
+            autoreleasing.pointee = NSString(string: "ok")
+        }
+        XCTAssertEqual(object as? String, "ok")
+
+        let error = NSError(domain: "QuillFoundation.NSError", code: 0, userInfo: nil)
+        XCTAssertEqual(error.domain, "QuillFoundation.NSError")
+    }
+
+    func testUniformTypeIdentifierOptionalContentTypeShape() {
+        let values: URLResourceValues? = nil
+        let fallback: UTType = values?.contentType ?? .item
+        XCTAssertEqual(fallback, .item)
+        XCTAssertEqual(UTType.aliasFile.identifier, "com.apple.alias-file")
+    }
+
+    func testWindowFullscreenNotificationsCompile() {
+        XCTAssertEqual(
+            NSWindow.didEnterFullScreenNotification.rawValue,
+            "NSWindowDidEnterFullScreenNotification"
+        )
+        XCTAssertEqual(
+            NSWindow.willExitFullScreenNotification.rawValue,
+            "NSWindowWillExitFullScreenNotification"
+        )
+    }
+
+    @MainActor
+    func testOptionalFocusedValueOverloadCompiles() {
+        let view = Text("focused").focusedValue(\.quillOptionalFocusedValue, nil as String?)
+        _ = view
     }
 
     func testAlamofireShim() {
@@ -233,6 +288,36 @@ final class LinuxCompatibilityProductsTests: XCTestCase {
         XCTAssertTrue(keychain.set("token", forKey: "access-token"))
         XCTAssertEqual(keychain.get("access-token"), "token")
         XCTAssertTrue(keychain.clear())
+    }
+
+    func testSearchKitShimIndexesDocuments() {
+        let index = SKIndexCreateWithMutableData(
+            NSMutableData(),
+            nil,
+            kSKIndexInverted,
+            [kSKStopWords: Set<String>(["the"])]
+        )!.takeRetainedValue()
+        let url = URL(fileURLWithPath: "/tmp/QuillSearchKit.swift")
+        let document = SKDocumentCreateWithURL(url)!.takeRetainedValue()
+
+        XCTAssertTrue(SKIndexAddDocumentWithText(index, document, "quill swift linux", true))
+        let documentID = SKIndexGetDocumentID(index, document)
+        XCTAssertGreaterThan(documentID, 0)
+        XCTAssertEqual(SKIndexGetDocumentState(index, document), kSKDocumentStateIndexed)
+
+        let properties = SKIndexGetAnalysisProperties(index).takeRetainedValue() as? [String: Any]
+        XCTAssertEqual(properties?[kSKStopWords] as? Set<String>, ["the"])
+
+        let search = SKSearchCreate(index, "quill", kSKSearchOptionDefault).takeRetainedValue()
+        var ids = [SKDocumentID](repeating: 0, count: 1)
+        var scores = [Float](repeating: 0, count: 1)
+        var foundCount = 0
+        XCTAssertFalse(SKSearchFindMatches(search, 1, &ids, &scores, 1, &foundCount))
+        XCTAssertEqual(foundCount, 1)
+        XCTAssertEqual(ids[0], documentID)
+
+        SKIndexRemoveDocument(index, document)
+        XCTAssertEqual(SKIndexGetDocumentState(index, document), kSKDocumentStateNotIndexed)
     }
 
     func testNetworkShimParsesAddressLiteralsAndHosts() {
@@ -465,5 +550,100 @@ private final class AlamofireRequestCapture: @unchecked Sendable {
         storedRequest = request
         lock.unlock()
     }
+}
+
+private struct QuillOptionalFocusedValueKey: FocusedValueKey {
+    typealias Value = String
+}
+
+private extension FocusedValues {
+    var quillOptionalFocusedValue: String? {
+        get { self[QuillOptionalFocusedValueKey.self] }
+        set { self[QuillOptionalFocusedValueKey.self] = newValue }
+    }
+}
+#endif
+
+#if !os(macOS) && !os(iOS)
+// Exercises the SwiftUI `@Entry` macro (QuillDataMacros.QuillEntryMacro)
+// surfaced through the SwiftUI shim. The macro must synthesize a computed
+// get/set on each property, backed by a private `EnvironmentKey` peer that
+// carries the declared default value. (SwiftUI is already imported above.)
+extension EnvironmentValues {
+    @Entry var quillEntryTestFlag: Bool = true
+    @Entry var quillEntryTestCount: Int = 7
+    @Entry var quillEntryTestLabel: String = "hello"
+}
+
+final class QuillEntryMacroTests: XCTestCase {
+    func testEntryMacroProvidesDeclaredDefaults() {
+        let env = EnvironmentValues()
+        XCTAssertEqual(env.quillEntryTestFlag, true)
+        XCTAssertEqual(env.quillEntryTestCount, 7)
+        XCTAssertEqual(env.quillEntryTestLabel, "hello")
+    }
+
+    func testEntryMacroSetGetRoundtrip() {
+        var env = EnvironmentValues()
+        env.quillEntryTestFlag = false
+        env.quillEntryTestCount = 42
+        env.quillEntryTestLabel = "world"
+        XCTAssertEqual(env.quillEntryTestFlag, false)
+        XCTAssertEqual(env.quillEntryTestCount, 42)
+        XCTAssertEqual(env.quillEntryTestLabel, "world")
+    }
+}
+#endif
+
+#if !os(macOS) && !os(iOS)
+// Shared SwiftUI View-modifier / type surface used by vendored real source:
+// no-op modifiers (tint/accessibilityHidden), Color.resolve, Font.weight.
+final class QuillSwiftUIViewModifierShimTests: XCTestCase {
+    func testColorResolve() {
+        let color: SwiftUI.Color = .red
+        let resolved = color.resolve(in: .init())
+        XCTAssertEqual(resolved.red, 1.0, accuracy: 0.01)
+    }
+
+    func testFontWeightReturnsSelf() {
+        let font: SwiftUI.Font = .body
+        XCTAssertEqual(font.weight(.bold), font)
+    }
+
+    @MainActor func testModifiersCompileAndReturnView() {
+        // No-op modifiers chain and return some View (compile-level check).
+        let color: SwiftUI.Color = .red
+        let _ = color
+            .tint(.blue)
+            .accessibilityHidden(true)
+            .listRowBackground(SwiftUI.Color?.none)
+            .previewLayout(.sizeThatFits)
+    }
+}
+
+// Shared SwiftUI compat additions used by vendored real source (DesignSystem):
+// `Color: Sendable` and the SwiftUI-style nesting `Font.Weight`/`.Design`/`.TextStyle`.
+final class QuillSwiftUIColorFontShimTests: XCTestCase {
+    func testColorIsSendable() {
+        // Compiles only if Color conforms to Sendable.
+        let c: any Sendable = SwiftUI.Color.red
+        XCTAssertTrue(c is SwiftUI.Color)
+    }
+
+    func testFontTypeNesting() {
+        XCTAssertEqual(SwiftUI.Font.Weight.semibold, SwiftUI.FontWeight.semibold)
+        XCTAssertEqual(SwiftUI.Font.Design.rounded, SwiftUI.FontDesign.rounded)
+        let style: SwiftUI.Font.TextStyle = .body
+        XCTAssertEqual(style, SwiftUI.Font.body)
+    }
+}
+#endif
+
+#if !os(macOS) && !os(iOS)
+// The `#Preview` macro expands to nothing on Linux; declaring one here proves
+// the macro resolves and its body type-checks, so vendored real source that
+// declares SwiftUI previews compiles.
+#Preview {
+    SwiftUI.Text("preview")
 }
 #endif

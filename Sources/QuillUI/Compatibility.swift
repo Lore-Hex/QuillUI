@@ -136,93 +136,6 @@ public extension View {
 }
 
 #else
-public struct QuillPlatformColor: @unchecked Sendable {
-    public let color: Color
-
-    public init(_ color: Color) {
-        self.color = color
-    }
-
-    public static var label: QuillPlatformColor { QuillPlatformColor(.black) }
-    public static var black: QuillPlatformColor { QuillPlatformColor(.black) }
-    public static var white: QuillPlatformColor { QuillPlatformColor(.white) }
-    public static var systemGray: QuillPlatformColor { QuillPlatformColor(.gray) }
-    public static var systemGray2: QuillPlatformColor { QuillPlatformColor(Color(red: 0.68, green: 0.68, blue: 0.70)) }
-    public static var systemBlue: QuillPlatformColor { QuillPlatformColor(Color(red: 0.00, green: 0.48, blue: 1.00)) }
-    public static var systemRed: QuillPlatformColor { QuillPlatformColor(Color(red: 1.00, green: 0.23, blue: 0.19)) }
-    public static var pink: QuillPlatformColor { QuillPlatformColor(.pink) }
-}
-
-public extension Color {
-    enum RGBColorSpace {
-        case sRGB
-    }
-
-    init(_ platformColor: QuillPlatformColor) {
-        self = platformColor.color
-    }
-
-    init(_ colorSpace: RGBColorSpace, red: Double, green: Double, blue: Double, opacity: Double = 1.0) {
-        self.init(red: red, green: green, blue: blue, opacity: opacity)
-    }
-
-    // SwiftOpenUI ships its own `Color.init(hex:)` — don't redeclare on
-    // Linux. (The macOS variant at the top of this file is gated to
-    // Apple platforms where SwiftUI lacks it.)
-
-    init(rgba: UInt32) {
-        self.init(
-            red: Double((rgba >> 24) & 0xff) / 255.0,
-            green: Double((rgba >> 16) & 0xff) / 255.0,
-            blue: Double((rgba >> 8) & 0xff) / 255.0,
-            opacity: Double(rgba & 0xff) / 255.0
-        )
-    }
-
-    init(light: Color, dark: Color) {
-        self = light
-    }
-
-    init(_ assetName: String) {
-        self = Self.assetColor(named: assetName)
-    }
-
-    static var foreground: Color { primary }
-    static var label: Color { Color(.label) }
-    static var labelCustom: Color { Color("label") }
-    static var systemGray: Color { Color(.systemGray) }
-    static var systemGray2: Color { Color(.systemGray2) }
-    static var systemBlue: Color { Color(.systemBlue) }
-    static var systemRed: Color { Color(.systemRed) }
-    static var grayCustom: Color { Color("grayCustom") }
-    static var gray2Custom: Color { Color("gray2Custom") }
-    static var gray3Custom: Color { Color("gray3Custom") }
-    static var gray4Custom: Color { Color("gray4Custom") }
-    static var gray5Custom: Color { Color("gray5Custom") }
-    static var bgCustom: Color { Color("bgCustom") }
-
-    private static func assetColor(named name: String) -> Color {
-        switch name {
-        case "label":
-            return Color(red: 0.12, green: 0.12, blue: 0.13)
-        case "grayCustom":
-            return Color(red: 0.56, green: 0.56, blue: 0.58)
-        case "gray2Custom":
-            return Color(red: 0.68, green: 0.68, blue: 0.70)
-        case "gray3Custom":
-            return Color(red: 0.78, green: 0.78, blue: 0.80)
-        case "gray4Custom":
-            return Color(red: 0.86, green: 0.86, blue: 0.88)
-        case "gray5Custom":
-            return Color(red: 0.91, green: 0.91, blue: 0.94)
-        case "bgCustom":
-            return Color(red: 0.96, green: 0.96, blue: 0.97)
-        default:
-            return .primary
-        }
-    }
-}
-
 // MARK: - Compatibility diagnostics
 
 @inline(__always)
@@ -249,15 +162,7 @@ fileprivate func recordCompatibilityWarning(_ operation: String, message: String
     )
 }
 
-public struct QuillPlatformImage: Sendable {
-    public var data: Data?
-
-    public init(data: Data? = nil) {
-        self.data = data
-    }
-}
-
-public typealias PlatformImage = QuillPlatformImage
+public typealias QuillPlatformImage = RSImage
 
 public extension QuillPlatformImage {
     func convertImageToBase64String() -> String {
@@ -291,7 +196,7 @@ public extension QuillPlatformImage {
             return self
         }
 
-        return QuillPlatformImage(data: resizedData)
+        return QuillPlatformImage(data: resizedData) ?? self
     }
 
     func compressImageData() -> Data? {
@@ -316,18 +221,25 @@ public extension QuillPlatformImage {
 //
 // Unify on `RSImage` from QuillFoundation. QuillUI's previous
 // `NSImage`-specific API (`tiffRepresentation` going through
-// gdk-pixbuf, `lockFocus` / `unlockFocus` / `draw` no-op stubs)
-// lives in the extension below so callers keep working without
-// `import QuillAppKit`.
+// gdk-pixbuf) lives in the extension below; the common image no-op
+// drawing diagnostics live on `RSImage` itself so callers importing
+// only AppKit / QuillFoundation see the same behavior.
 public typealias NSImage = RSImage
 
 public extension RSImage {
     /// Convenience initializer matching the old `NSImage(named:)`
     /// shim's warning-and-placeholder behavior.
     static func quillNSImageNamed(_ name: String) -> RSImage {
+        if let data = QuillResourceLookup.data(
+            forResource: name,
+            candidateExtensions: QuillResourceLookup.commonImageExtensions
+        ), let image = RSImage(data: data) {
+            return image
+        }
+
         recordCompatibilityWarning(
             "NSImage(named:)",
-            message: "NSImage(named:) returns a 32x32 placeholder image for '\(name)' on Linux; app assets are not loaded through AppKit yet."
+            message: "NSImage(named:) could not find '\(name)' in QUILLUI_RESOURCE_DIRS, SwiftPM .resources directories, or bundled Resources; returning a 32x32 placeholder image."
         )
         return RSImage(size: CGSize(width: 32, height: 32))
     }
@@ -342,6 +254,21 @@ public extension RSImage {
     /// TIFF input, so callers should rely on "valid TIFF bytes out" rather than
     /// byte-for-byte equality across platforms.
     var tiffRepresentation: Data? {
+        if let cgImage,
+           let pixels = cgImage.quillBGRAPixels,
+           cgImage.width > 0,
+           cgImage.height > 0,
+           cgImage.quillBytesPerRow >= cgImage.width * 4,
+           let tiff = quillEncodeBGRAPixelsToImageData(
+            pixels,
+            width: cgImage.width,
+            height: cgImage.height,
+            bytesPerRow: cgImage.quillBytesPerRow,
+            format: .tiff
+           ) {
+            return tiff
+        }
+
         guard let data else { return nil }
         switch QuillImageFormatDetector.detect(data) {
         case .tiff:
@@ -367,30 +294,15 @@ public extension RSImage {
         }
     }
 
-    func lockFocus() {
-        recordCompatibilityFallback("NSImage.lockFocus")
-    }
-
-    func unlockFocus() {
-        recordCompatibilityFallback("NSImage.unlockFocus")
-    }
-
-    func draw(
-        in destinationRect: CGRect,
-        from sourceRect: CGRect,
-        operation: QuillImageCompositingOperation,
-        fraction: Double
-    ) {
-        recordCompatibilityFallback(
-            "NSImage.draw",
-            message: "NSImage.draw is currently a no-op on Linux; image compositing needs a real bitmap backend."
-        )
-    }
 }
 
+#if os(macOS) || os(iOS) || os(visionOS)
 public enum QuillImageCompositingOperation: Sendable {
     case copy
 }
+#else
+public typealias QuillImageCompositingOperation = QuillFoundation.QuillImageCompositingOperation
+#endif
 
 /// Identifies common image container formats from their magic-byte prefixes.
 /// Used by `NSImage.tiffRepresentation` to decide whether the receiver's bytes
@@ -457,106 +369,23 @@ public enum QuillImageFormatDetector {
     }
 }
 
-/// Renders a SwiftUI view tree to a bitmap image.
-///
-/// On Apple platforms `ImageRenderer` walks the SwiftUI view tree, lays it out,
-/// and rasterizes it via Core Graphics into a `UIImage` / `NSImage`.
-///
-/// On Linux, QuillUI rasterizes via two paths:
-///
-///  1. **Solid `Color` content** is shortcut through `quillRenderSolidColorImage`,
-///     skipping the full GTK round-trip. Fast, and works without a display
-///     backend.
-///  2. **Any other view type** can opt into the experimental
-///     `quillRenderViewToImage` GTK path with
-///     `QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER=1`. That path uses SwiftOpenUI's
-///     `gtkRenderView` to translate the view tree into a GtkWidget hierarchy,
-///     parents the widget in an offscreen GtkWindow, forces a layout pass with
-///     `gtk_widget_size_allocate`, snapshots the child widget, draws the
-///     resulting `GskRenderNode` to a cairo image surface, and encodes the
-///     result via gdk-pixbuf.
-///
-/// Both paths return `nil` on failure (matching Apple's ImageRenderer
-/// failure-mode contract) and record a `.warning` diagnostic naming the
-/// failure cause. The opt-in general path requires GTK to be initializable
-/// under a controlled display backend such as Xvfb or a desktop Wayland/X11
-/// session; the default remains nil+warning for non-Color content.
-public final class ImageRenderer<Content: View> {
-    public var content: Content
-    public var scale: CGFloat = 1.0
-
-    /// Pixel size used when the content has no intrinsic layout. SwiftUI's
-    /// real ImageRenderer uses the view's idealSize / proposedSize; without
-    /// a layout pass on Linux we pick a fixed default that's large enough to
-    /// be useful but small enough to keep test fixtures cheap.
-    private static var defaultSize: (width: Int, height: Int) { (256, 256) }
-
-    public init(content: Content) {
-        self.content = content
-        recordCompatibilityFallback(
-            "ImageRenderer.init",
-            message: "ImageRenderer is available on Linux; Color content rasterizes by default and arbitrary view rasterization is an experimental GTK offscreen path gated by QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER=1."
-        )
-    }
-
-    public var uiImage: PlatformImage? {
-        renderToPlatformImage(operation: "ImageRenderer.uiImage")
-    }
-
-    public var nsImage: PlatformImage? {
-        renderToPlatformImage(operation: "ImageRenderer.nsImage")
-    }
-
-    /// Shared renderer for both `uiImage` and `nsImage`. Returns a
-    /// PlatformImage carrying PNG bytes when rasterization succeeds,
-    /// otherwise nil with a `.warning` diagnostic.
-    private func renderToPlatformImage(operation: String) -> PlatformImage? {
-        let (width, height) = Self.defaultSize
-
-        // Fast path: solid Color content rasterizes via gdk-pixbuf without
-        // any GTK widget round-trip. Cheaper, and works in display-less
-        // environments (no xvfb required).
-        if let color = content as? Color {
-            if let png = quillRenderSolidColorImage(
-                red: Double(color.red),
-                green: Double(color.green),
-                blue: Double(color.blue),
-                alpha: Double(color.alpha),
-                width: width,
-                height: height,
-                format: .png
-            ) {
-                return PlatformImage(data: png)
-            }
-            recordCompatibilityWarning(
-                operation,
-                message: "\(operation): gdk-pixbuf failed to encode the synthesized Color image. Returning nil."
-            )
-            return nil
-        }
-
-        // Experimental general path: walk the SwiftUI view through
-        // SwiftOpenUI's GTK4 backend, snapshot the widget tree, draw it to a
-        // cairo surface, and encode via gdk-pixbuf. This is opt-in because
-        // GTK snapshotting can crash if initialized outside a controlled
-        // display/test harness.
-        if let png = quillRenderViewToImage(content, width: width, height: height, format: .png) {
-            return PlatformImage(data: png)
-        }
-
-        recordCompatibilityWarning(
-            operation,
-            message: "\(operation) returned nil for content of type \(type(of: content)). QuillUI currently rasterizes Color content by default; arbitrary SwiftUI view rasterization is an experimental GTK offscreen path gated by QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER=1."
-        )
-        return nil
-    }
-}
-
 public extension Image {
-    func render() -> PlatformImage? {
+    func render() -> QuillPlatformImage? {
+        if case .filePath(let path) = source,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           !data.isEmpty {
+            return QuillPlatformImage(data: data)
+        }
+
+        let renderer = SwiftOpenUI.OpenUIImageRenderer(content: self)
+        if let data = renderer.platformImage?.data,
+           let image = QuillPlatformImage(data: data) {
+            return image
+        }
+
         recordCompatibilityWarning(
             "Image.render",
-            message: "Image.render returned nil on Linux; rendering SwiftUI images to bitmap data is not yet supported."
+            message: "Image.render returned nil on Linux; only file-backed images and renderer-backend-supported views can currently produce bitmap data."
         )
         return nil
     }
@@ -568,41 +397,13 @@ public struct PlainListStyle: Sendable {
     public init() {}
 }
 
-public enum ButtonRole {
-    case cancel
-    case destructive
-}
+// `ButtonRole` and the core role-taking Button inits live in SwiftOpenUI so
+// renderers and compatibility walkers can preserve semantic metadata. Extra
+// LocalizedStringKey convenience overloads live in QuillSwiftUICompatibility,
+// which QuillUI re-exports.
 
-public extension Button where Label == Text {
-    init(_ title: String, role: ButtonRole?, action: @escaping () -> Void) {
-        self.init(title, action: action)
-    }
-}
-
-public extension Button {
-    init(role: ButtonRole?, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
-        self.init(action: action, label: label)
-    }
-}
-
-public extension TextField {
-    init(_ title: String, text: Binding<String>, axis: Axis) {
-        self.init(title, text: text)
-    }
-
-    init(_ title: String, text: Binding<String>, onCommit: @escaping () -> Void) {
-        self.init(title, text: text)
-    }
-}
-
-public extension Axis {
-    struct Set: OptionSet, Sendable {
-        public let rawValue: Int
-        public init(rawValue: Int) { self.rawValue = rawValue }
-        public static let horizontal = Set(rawValue: Axis.horizontal.rawValue)
-        public static let vertical = Set(rawValue: Axis.vertical.rawValue)
-    }
-}
+// Axis.Set is the fork's typealias (Axis itself is the OptionSet) —
+// the old nested struct here competed with it and was removed.
 
 public struct LayoutPriority: Equatable, Sendable, ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral {
     public var rawValue: Double
@@ -652,10 +453,6 @@ private final class QuillImageDataCache: @unchecked Sendable {
 }
 
 public extension Image {
-    init(_ name: String) {
-        self.init(resource: name)
-    }
-
     init(data: Data) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("QuillUIImages", isDirectory: true)
@@ -675,41 +472,10 @@ public extension Image {
     }
 }
 
-public extension Binding {
-    func animation(_ animation: Animation? = nil) -> Binding<Value> {
-        recordCompatibilityFallback("Binding.animation")
-        return self
-    }
-}
-
-public struct OpenURLAction: Sendable {
-    private let handler: @Sendable (URL) -> Bool
-
-    public init(handler: @escaping @Sendable (URL) -> Bool = OpenURLAction.defaultHandler) {
-        self.handler = handler
-    }
-
-    @discardableResult
-    public func callAsFunction(_ url: URL) -> Bool {
-        handler(url)
-    }
-
-    public static func defaultHandler(_ url: URL) -> Bool {
-        #if os(Linux)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xdg-open")
-        process.arguments = [url.absoluteString]
-        do {
-            try process.run()
-            return true
-        } catch {
-            return false
-        }
-        #else
-        return false
-        #endif
-    }
-}
+// `OpenURLAction` moved to QuillSwiftUICompatibility/OpenURLActionCompat.swift
+// (so the SwiftUI shim can surface it — with its nested `Result` — to vendored
+// real source). QuillUI still sees it via its `@_exported import
+// QuillSwiftUICompatibility`.
 
 private struct OpenURLKey: EnvironmentKey {
     static let defaultValue = OpenURLAction()
@@ -723,9 +489,9 @@ public extension EnvironmentValues {
 }
 
 public struct PresentationMode: @unchecked Sendable {
-    private let dismissAction: @Sendable () -> Void
+    private let dismissAction: () -> Void
 
-    public init(dismiss: @escaping @Sendable () -> Void = {}) {
+    public init(dismiss: @escaping () -> Void = {}) {
         dismissAction = dismiss
     }
 
@@ -737,31 +503,23 @@ public struct PresentationMode: @unchecked Sendable {
 }
 
 private struct PresentationModeKey: EnvironmentKey {
-    static let defaultValue = PresentationMode()
-}
-
-private struct QuillTaskOnceViewModifier: ViewModifier {
-    let priority: TaskPriority
-    let action: @Sendable () async -> Void
-
-    @State private var hasStarted = false
-
-    func body(content: Content) -> some View {
-        content.onAppear {
-            guard !hasStarted else { return }
-            hasStarted = true
-            let taskPriority = priority
-            let taskAction = action
-            Task(priority: taskPriority) {
-                await taskAction()
-            }
-        }
-    }
+    static let defaultValue: PresentationMode? = nil
 }
 
 public extension EnvironmentValues {
     var presentationMode: PresentationMode {
-        get { self[PresentationModeKey.self] }
+        get {
+            let dismiss = self.dismiss
+            return self[PresentationModeKey.self] ?? PresentationMode {
+                #if os(Linux)
+                if let contextualDismiss = swiftOpenUICurrentPresentationDismissAction() {
+                    contextualDismiss()
+                    return
+                }
+                #endif
+                dismiss()
+            }
+        }
         set { self[PresentationModeKey.self] = newValue }
     }
 }
@@ -776,15 +534,7 @@ public extension View {
         }
     }
 
-    func listStyle(_ style: PlainListStyle) -> Self {
-        recordCompatibilityFallback("listStyle(PlainListStyle)")
-        return self
-    }
-
-    func task(priority: TaskPriority = .userInitiated, _ action: @escaping @Sendable () async -> Void) -> some View {
-        modifier(QuillTaskOnceViewModifier(priority: priority, action: action))
-    }
-
+    @_disfavoredOverload
     @ViewBuilder
     func quillGTKSizeRequest(width: Int = -1, height: Int = -1) -> some View {
         #if os(Linux)

@@ -87,7 +87,7 @@ do
   copy_source "$source_file"
 done
 
-"$ROOT_DIR/scripts/lower-swiftdata-for-quilldata.sh" "$SOURCE_COPY" "$LOWERED_COPY"
+"$ROOT_DIR/scripts/run-quill-source-lower.sh" "$SOURCE_COPY" "$LOWERED_COPY"
 
 find "$LOWERED_COPY" -name '*.swift' -print0 |
   xargs -0 perl -0pi -e '

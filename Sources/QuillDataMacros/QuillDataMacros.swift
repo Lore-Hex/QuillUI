@@ -145,7 +145,7 @@ public struct QuillPredicateMacro: ExpressionMacro {
                 if b == "$0" { return name == "isEmpty" ? "(LENGTH(\(name)) = 0)" : name }
                 return name == "isEmpty" ? "(LENGTH(\(b)) = 0)" : "\(b)_\(name)"
             }
-            return name
+            return nil
         }
         if let call = expr.as(FunctionCallExprSyntax.self), let mem = call.calledExpression.as(MemberAccessExprSyntax.self), let b = mem.base.map({ translateExpression($0) }), let base = b {
             let method = mem.declName.baseName.text, arg = call.arguments.first.flatMap({ translateExpression($0.expression) }) ?? ""
@@ -162,7 +162,7 @@ public struct QuillPredicateMacro: ExpressionMacro {
         if expr.is(NilLiteralExprSyntax.self) { return "NULL" }
         if let ref = expr.as(DeclReferenceExprSyntax.self) {
             let name = ref.baseName.text
-            return name == "$0" ? "$0" : name
+            return name == "$0" ? "$0" : nil
         }
         return nil
     }
@@ -172,8 +172,146 @@ public struct QuillAttributeMacro: PeerMacro {
     public static func expansion(of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol, in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
 }
 
+/// `@Relationship` is a marker annotation. In-memory inverse maintenance
+/// (SwiftData parity) is performed at runtime by `QuillRelationships`, driven
+/// by a `didSet` on each relationship property. That `didSet` cannot be added
+/// by an accessor macro — Swift requires accessor macros to emit a
+/// non-observing accessor (get/set), which would turn the property computed
+/// and break both its stored initializer and `Codable` persistence — so it is
+/// injected as source by `QuillSourceLowering` for generated apps (and written
+/// by hand in tests). This macro therefore stays a no-op peer.
 public struct QuillRelationshipMacro: PeerMacro {
     public static func expansion(of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol, in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
 }
 
-@main struct QuillDataMacrosPlugin: CompilerPlugin { let providingMacros: [Macro.Type] = [QuillModelMacro.self, QuillPredicateMacro.self, QuillAttributeMacro.self, QuillRelationshipMacro.self] }
+/// `@Observable` (Observation, iOS 17) — source-compatibility shim. On Linux
+/// we map the source shape to SwiftOpenUI's canonical Combine/OpenCombine
+/// observable path so unmodified app view models still invalidate rendered UI.
+public struct QuillObservableMacro: MemberMacro, MemberAttributeMacro, ExtensionMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingMembersOf declaration: some DeclGroupSyntax,
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] { [] }
+
+    public static func expansion(
+        of node: AttributeSyntax,
+        attachedTo declaration: some DeclGroupSyntax,
+        providingAttributesFor member: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [AttributeSyntax] {
+        guard let variable = member.as(VariableDeclSyntax.self),
+              isObservablePublishedStoredVar(variable) else {
+            return []
+        }
+
+        return [
+            AttributeSyntax(
+                attributeName: IdentifierTypeSyntax(
+                    name: .identifier("Published")
+                )
+            )
+        ]
+    }
+
+    public static func expansion(
+        of node: AttributeSyntax,
+        attachedTo declaration: some DeclGroupSyntax,
+        providingExtensionsOf type: some TypeSyntaxProtocol,
+        conformingTo protocols: [TypeSyntax],
+        in context: some MacroExpansionContext
+    ) throws -> [ExtensionDeclSyntax] {
+        guard !protocols.isEmpty else { return [] }
+        let conformances = protocols.map { $0.trimmedDescription }.joined(separator: ", ")
+        let extensionDecl: DeclSyntax = "extension \(type.trimmed): \(raw: conformances) {}"
+        guard let parsed = extensionDecl.as(ExtensionDeclSyntax.self) else {
+            return []
+        }
+        return [parsed]
+    }
+
+    private static func isObservablePublishedStoredVar(_ variable: VariableDeclSyntax) -> Bool {
+        guard variable.bindingSpecifier.text == "var" else { return false }
+        guard variable.bindings.count == 1 else { return false }
+
+        if variable.attributes.contains(where: {
+            isAttribute($0, named: "Published")
+                || isAttribute($0, named: "QuillPublished")
+                || isAttribute($0, named: "ObservationIgnored")
+        }) {
+            return false
+        }
+
+        if variable.modifiers.contains(where: { modifier in
+            let name = modifier.name.text
+            return name == "static" || name == "class" || name == "lazy" || name == "private"
+        }) {
+            return false
+        }
+
+        guard let binding = variable.bindings.first else { return false }
+        return binding.accessorBlock == nil
+    }
+
+    private static func isAttribute(_ element: AttributeListSyntax.Element, named name: String) -> Bool {
+        guard case let .attribute(attribute) = element else { return false }
+        return attribute.attributeName.trimmedDescription == name
+    }
+}
+
+/// `@Entry` (SwiftUI, iOS 18) — declares a property in an `EnvironmentValues`
+/// extension as an environment entry. Generates the computed get/set backed by
+/// a private `EnvironmentKey` peer that holds the default value. Mirrors
+/// Apple's `@Entry`.
+public struct QuillEntryMacro: AccessorMacro, PeerMacro {
+    private static func parts(_ declaration: some DeclSyntaxProtocol)
+        -> (name: String, type: TypeSyntax, value: ExprSyntax)? {
+        guard let varDecl = declaration.as(VariableDeclSyntax.self),
+              let binding = varDecl.bindings.first,
+              let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
+              let type = binding.typeAnnotation?.type,
+              let value = binding.initializer?.value
+        else { return nil }
+        return (name, type, value)
+    }
+
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingAccessorsOf declaration: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [AccessorDeclSyntax] {
+        guard let (name, _, _) = parts(declaration) else { return [] }
+        let key = "__Key_\(name)"
+        return [
+            "get { self[\(raw: key).self] }",
+            "set { self[\(raw: key).self] = newValue }",
+        ]
+    }
+
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingPeersOf declaration: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        guard let (name, type, value) = parts(declaration) else { return [] }
+        let key = "__Key_\(name)"
+        return [
+            """
+            private struct \(raw: key): EnvironmentKey {
+                static var defaultValue: \(type) { \(value) }
+            }
+            """,
+        ]
+    }
+}
+
+/// `#Preview { … }` (SwiftUI, iOS 17) — Xcode preview registration. No-op on
+/// Linux (previews are never rendered); expands to nothing.
+public struct QuillPreviewMacro: DeclarationMacro {
+    public static func expansion(
+        of node: some FreestandingMacroExpansionSyntax,
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] { [] }
+}
+
+@main struct QuillDataMacrosPlugin: CompilerPlugin { let providingMacros: [Macro.Type] = [QuillModelMacro.self, QuillPredicateMacro.self, QuillAttributeMacro.self, QuillRelationshipMacro.self, QuillObservableMacro.self, QuillEntryMacro.self, QuillPreviewMacro.self] }

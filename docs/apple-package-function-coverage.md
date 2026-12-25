@@ -41,6 +41,7 @@ is `Usable` or `Parity`.
 | --- | --- | --- |
 | `SwiftUI` clone layer | `Font.Weight`. | Module boundary and app-facing view/modifier metadata paths are partial; baseline alignments fallback; full layout, diffing, animation, transition, gesture, accessibility, focus, scene, and rendering behavior is incomplete. |
 | `SwiftData` / `QuillData` | `QuillTableMappable` table/name/convert/update helpers, `ModelContext.insert`, `delete`, `save`, and `QuillDataError.description`. | Database scalar conversion, fetches, predicates, configuration, schemas, containers, sorting, and macros are partial or compile-only; migrations, relationships, undo, CloudKit, constraints, predicate lowering, and concurrency are incomplete. |
+| `CloudKit` | None yet beyond compile/fallback shapes. | Record/query/database/account/subscription behavior is incomplete. `cocologics/OpenCloudKit` is documented as a possible provider boundary, not vendored runtime behavior. |
 | `AppKit` / `QuillAppKit` | Undo execution and registration gates, `NSStringFromRect`, view hierarchy and geometry mutation, child-controller links, window geometry mutation, pasteboard string/data/item storage, menu item models, arranged stack subviews, progress value mutation, pop-up item selection, and selected singleton/property flows. | Most native OS behavior is partial, fallback, compile-only, or incomplete: event loop and dispatch, focus, dialogs, window manager integration, Auto Layout, drawing/layers, accessibility, cursor/event taps, native menus, drag/drop, text layout, document architecture, SwiftUI hosting, status items, popovers, visual effects, animation timing, haptics, sharing, audio, XPC, font discovery, file icons, and workspace services. |
 | `UIKit` / `QuillUIKit` | `UIApplication.shared`. | Aliases, app opening, device metadata, pasteboard, views, hierarchy, and notifications are partial/fallback; constraints, scenes, controllers, navigation, split views, collections, alerts, controls, labels/images/key commands, renderer, lifecycle, layout, events, accessibility, and text input are incomplete. |
 | `WebKit` | None yet beyond compile-compatible shapes. | `WKWebView`, configuration, delegates, user scripts, content rules, navigation, HTML rendering, JavaScript, process isolation, and scheme handling are compile-only or incomplete. |
@@ -48,10 +49,10 @@ is `Usable` or `Parity`.
 | `UniformTypeIdentifiers` | App-facing known extension lookup, conforming known extension lookup, common static types, local conformance checks, and preferred extension/MIME metadata for known identifiers. | Identifier parsing remains partial; system registry lookup, dynamic/exported/imported types, tag classes, synthesized dynamic identifiers for unknown extensions, and the full conformance graph need parity work. |
 | `Network` | `IPv4Address`, `IPv6Address`, `NWPathMonitor` initial `currentPath` and pre-start `cancel()`, `NWPath.Status`, `NWPath.UnsatisfiedReason`, `NWPath.supportsIPv4`, `NWPath.supportsIPv6`, `NWPath.supportsDNS`, `NWPath.usesInterfaceType(_:)`, `NWInterface.InterfaceType`, `NWInterface` values returned by scoped address/host parsing, `NWEndpoint.Port` parsing/known constants/properties/debug text/equality/hash behavior, scoped and unscoped `NWEndpoint.Host.init(_:)` classification/description/equality/hash behavior, common `NWEndpoint` host-port/service/Unix path value descriptions, equality, hashing, `NWError.posix(_:)`, `.dns(_:)`, `.tls(_:)`, equality, debug/describing/reflecting/localized text, `NWProtocolTCP.Options` constructor/default/getter/setter surface, `NWProtocolUDP.Options.preferNoChecksum`, `NWProtocolTLS.Options`, `NWProtocolOptions`, `NWParameters.defaultProtocolStack`, `NWParameters.ProtocolStack`, `NWProtocolIP.Options`, IP option enums, `NWParameters.tcp`, `.udp`, `.tls`, `.dtls`, `NWParameters.init(tls:tcp:)`, `init(dtls:udp:)`, `NWParameters.Attribution`, `ExpiredDNSBehavior`, `MultipathServiceType`, `ServiceClass`, parameter policy setters/defaults, and `NWParameters` debug/string text now have Apple-checked `Parity` rows for current tested contracts. `NWPathMonitor.start(queue:)` is `Usable` for a Linux one-shot current-interface snapshot. `NetworkPathInterfaceParityTests` pins the path monitor pre-start state, pre-start cancel state, path helper-query results, path/interface enum string, resolved scoped interface value, Linux start snapshot consistency, equality, and hash contracts. `NetworkIPAddressParityTests` captures the IPv4/IPv6 parser, legacy IPv4 single-component wrapping, dotted octal/hex IPv4 edge cases, data length, classifier-boundary, multicast-scope, IPv4 mapping, empty/unresolved IPv6 scope fallback, string, debug-output, address equality/hash, and `IPv6Address.Scope` raw-value edge matrix observed on Apple Network. `NetworkEndpointPortParityTests` now covers port parser, constant, equality, and hash semantics. `NetworkEndpointHostParityTests` now covers scoped parsed-to-direct host equality/hash, empty/unresolved/malformed scope fallback classification, scoped host-port endpoint equality/hash, and endpoint value text. `NetworkErrorParityTests` covers `NWError` Sendable/Equatable value surface, Darwin POSIX payload text for common network failures, DNS/TLS payload text, Apple localizedDescription formatting, and the intentionally non-Hashable protocol shape. `NetworkParametersParityTests` covers parameter and protocol option constructor/value text, TCP Bool/Int option defaults and setters, UDP checksum-preference defaults and setters, fresh reference identity, Sendable surface, protocol-stack/default-stack/IP option value surfaces, policy enum text, defaults, setter normalization, local endpoint debug formatting, and Apple-matched traffic/multipath/proxy/DNSSEC debug segments. | Continuous live path monitoring, exact Apple path/DNS policy flags, synthetic constructed interfaces, connections, listeners, DNS/TLS transport behavior, UDP/TCP socket behavior, IP packet/socket option effects, and NetworkExtension VPN behavior are incomplete or fallback-only. |
 | `NetworkExtension` | None yet beyond compile/fallback shapes. | Packet flow, VPN lifecycle, tunnel routing, provider hosting, and real tunnel settings are incomplete. |
-| `CoreGraphics` | None yet beyond compile/fallback shapes. | Event sources, key state, keyboard events, event posting, pointer events, event taps, and drawing APIs beyond shared geometry are incomplete. |
+| `CoreGraphics` | Swift-corelibs geometry re-export, affine/path value behavior, bitmap `CGContext` fills/strokes/images/gradients/masks, blend modes, shadows, transparency layers, interpolation-quality image sampling/state restore, current-path introspection, font rendering state flags, keyboard/mouse event value surfaces, and Cairo-backed `CGContext` forwarding for paths, fill rules, blend/shadow state, miter limit, and antialias toggles are `Usable` for current geometry, SceneKit interop, image rendering, custom-view drawing, and event-object source compatibility. | Key state, event posting, pointer injection, real event taps, and broad drawing APIs beyond the focused bitmap/Cairo drawing surface are incomplete. |
 | `Security` | `SecRandomCopyBytes`, process-local `SecKeyCreateWithData`, `SecKeyCreateRandomKey`, `SecKeyGeneratePair`, `SecKeyCopyPublicKey`, `SecKeyGetBlockSize`, `SecKeyCopyAttributes`, `SecKeyCopyExternalRepresentation`, metadata-gated `SecKeyIsAlgorithmSupported`, deterministic ECDSA message/digest `SecKeyCreateSignature` and `SecKeyVerifySignature` compatibility, deterministic symmetric ECDH `SecKeyCopyKeyExchangeResult` compatibility, key-exchange parameter constants, synthesized `SecKey` references, `SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate`, `SecItemDelete` generic-password, internet-password, and key-class rows, persistent-reference returns/lookups/deletes, access-control metadata, authentication/use query controls, access-group namespace filters, synchronizable filters, `kSecAttrSynchronizableAny`, server/security-domain/protocol/authentication/port/path endpoint identity, key-item application-tag/application-label/key-class/key-type/key-size/capability metadata, and current keychain constants. | Native secure keychain persistence/access-control enforcement, OS-enforced keychain sharing, real keychain synchronization, cross-process lookup, native key validation/handles, native cryptographic key generation, cryptographically valid sign/verify, native/cryptographically valid key agreement, Secure Enclave behavior, certificate parsing, policy evaluation, platform trust store, and Secure Transport parity are incomplete. |
-| `AVFoundation` / `AVKit` | None yet beyond compile/fallback shapes. | Speech synthesis, audio session, playback, audio engine graph processing, taps, buffers, formats, video rendering, media decoding, capture, and real media I/O are incomplete. |
-| `Speech` | None yet beyond compile/fallback shapes. | Authorization, recognizer availability, recognition tasks, audio transcription, and audio bridge behavior are incomplete. |
+| `AVFoundation` / `AVKit` | Speech synthesis lifecycle callback fallback, SolderScope capture-session graph, V4L2 discovery path, and opt-in synthetic camera frame delivery. | Audio session policy, playback, audio engine graph processing, taps, buffers, formats, video rendering, media decoding, broad camera hardware coverage, and real media I/O are incomplete. |
+| `Speech` | Configurable authorization, recognizer availability, recognition-result delivery, request buffer counting, and task cancellation state. | Native microphone/audio capture, native transcription, and audio bridge behavior are incomplete. |
 | `PhotosUI` / `Photos` | None yet beyond compile-compatible shapes. | Photo-library authorization, asset fetching, picker UI, transferable item loading, and photo service behavior are incomplete. |
 | `Charts`, `StoreKit`, `TipKit` | None yet beyond compile-compatible shapes. | Chart marks/rendering/axes/scales/interaction/accessibility, product lookup, purchases, transactions, subscriptions, tip rules, persistence, display frequency, and popovers are incomplete. |
 | `Observation` | None yet at `Usable`; `@Observable` lowering is partial. | Tracking, invalidation, access lists, registrar behavior, and observation parity are incomplete. |
@@ -62,7 +63,7 @@ is `Usable` or `Parity`.
 | `Combine` | `AnyPublisher.init()` where `Failure == Never`. | OpenCombine coverage, merge behavior, backpressure, schedulers, demand, cancellation, operators, and seeded edge-case parity remain partial or incomplete. |
 | `os` | `Logger.init(...)`. | Logging calls, `os_log`, dyld inspection, unfair-lock semantics, signposts, persistence, and tooling parity are partial, compile-only, or incomplete. |
 | `IOKit` | None yet beyond compile/fallback shapes. | USB/device discovery, notifications, registry traversal, matching, iterators, and object lifetime behavior are incomplete. |
-| Re-export-only Apple shims | Imports compile for current app source. | `MessageUI`, `SafariServices`, `MobileCoreServices`, `LocalAuthentication`, and `CoreSpotlight` do not implement standalone framework behavior yet. |
+| Re-export-only Apple shims | Imports compile for current app source. | `MessageUI`, `SafariServices`, `MobileCoreServices`, and `CoreSpotlight` do not implement standalone framework behavior yet; `LocalAuthentication` now has QuillKit-backed configurable compatibility state but no native biometric/passcode backend. |
 
 ## SwiftUI
 
@@ -152,7 +153,7 @@ platform fallbacks.
 | `NSView.layoutSubtreeIfNeeded()` / display invalidation calls | Fallback | Marks simple flags; no native layout/render pass. |
 | `NSView.convert(_:from:)` / `convert(_:to:)` | Partial | Basic coordinate conversion only. |
 | `NSView.hitTest(_:)` | Partial | In-memory bounds/subview hit testing. |
-| `NSView.addTrackingArea(_:)` / `removeTrackingArea(_:)` | Partial | Tracks registered areas without native event delivery. |
+| `NSView.addTrackingArea(_:)` / `removeTrackingArea(_:)` | Partial | Tracks registered areas; GTK custom NSView hosts now synthesize pointer motion, cursor rect updates, primary click/drag, and scroll-wheel delivery for hosted AppKit views. |
 | `NSViewController.loadView()` / lifecycle hooks | Fallback | Hook shape exists; no platform lifecycle. |
 | `NSViewController.addChild(_:)` / `removeFromParent()` | Usable | Maintains child relationships. |
 | `NSViewController.presentAsSheet(_:)` / `presentAsModalWindow(_:)` / `dismiss(_:)` | Fallback | Presentation state only. |
@@ -170,7 +171,7 @@ platform fallbacks.
 | `NSApplication.shared` | Usable | Singleton app object. |
 | `NSApplication.setActivationPolicy(_:)` / `activate(...)` / `deactivate()` | Fallback | Records state only. |
 | `NSApplication.run()` / `stop(_:)` | Fallback | Hook/no-op loop, not a native event loop. |
-| `NSApplication.sendEvent(_:)` / `nextEvent(...)` | Compile-only | Event dispatch is incomplete. |
+| `NSApplication.sendEvent(_:)` / `nextEvent(...)` | Partial | Common synthetic AppKit events can be dispatched through compatibility surfaces; no native AppKit event queue parity. |
 | `NSApplication.beginModalSession(...)`, `runModal(...)`, sheet helpers | Fallback | Modal state only. |
 | `NSApplication.sendAction(...)` | Partial | Basic target/action bridge only. |
 | `NSDockTile.display()` | Compile-only | No-op. |
@@ -180,16 +181,16 @@ platform fallbacks.
 | `NSPasteboard.setData(_:forType:)` / `data(forType:)` | Usable | In-memory data storage. |
 | `NSPasteboard.writeObjects(_:)` / `readObjects(...)` | Partial | Current pasteboard item paths only. |
 | `NSPasteboardItem.setString`, `setData`, `setPropertyList` and getters | Usable | In-memory item storage. |
-| `NSWorkspace.open(_:)` and overloads | Fallback | Delegates where host support exists, otherwise records diagnostic/no-op. |
+| `NSWorkspace.open(_:)` and overloads | Partial | Routes through shared `QuillWorkspace.open`; native GTK/Qt launchers can inject a backend and headless Linux no-ops with diagnostics. |
 | `NSWorkspace.selectFile`, `activateFileViewerSelecting` | Fallback | Opens containing directories through `xdg-open` when a Linux desktop session is available; records diagnostics and no-ops in headless environments. |
 | `NSWorkspace.icon(forFile:)`, `icon(forContentType:)` | Fallback | Returns deterministic 32x32 placeholders with diagnostics; desktop icon lookup is not implemented yet. |
 | `NSWorkspace.urlForApplication(...)` | Partial | Uses `xdg-mime` plus XDG application directories for existing `.desktop` files; bundle identifiers only resolve when they already map to a Linux desktop entry. |
-| `NSCursor.push()` / `pop()` / `set()` / hide helpers | Compile-only | No native cursor effects. |
+| `NSCursor.push()` / `pop()` / `set()` / hide helpers | Partial | Tracks current cursor state; GTK custom NSView hosts apply cursor rects for common AppKit cursors. Hide helpers are no-ops. |
 | `NSMenu.addItem(_:)`, `insertItem`, `removeItem`, `item(at:)` | Usable | In-memory menu model. |
 | `NSMenu.popUp(...)`, `update()`, `cancelTracking()` | Fallback | No native menu display. |
 | `NSMenuItem.init(...)` / `separator()` | Usable | Stores title/action/key equivalent metadata. |
 | `NSToolbar.insertItem(withItemIdentifier:at:)` / `removeItem(at:)` / `validateVisibleItems()` | Partial | In-memory toolbar item list only. |
-| `NSAlert.addButton(withTitle:)`, `runModal()`, `beginSheetModal(...)` | Fallback | Deterministic modal response, no native dialog. |
+| `NSAlert.addButton(withTitle:)`, `runModal()`, `beginSheetModal(...)` | Partial | Deterministic headless response plus GTK-backed modal presenter with button responses and accessory text-field capture. |
 | `NSSavePanel.runModal()` / `begin(...)` / `beginSheetModal(...)` | Fallback | Returns `.OK` and completes synchronously; real file dialog is incomplete. |
 | `NSOpenPanel` configuration / `runModal()` / `begin(...)` / `beginSheetModal(...)` | Fallback | Stores picker configuration and deterministically returns `.cancel`; no native dialog or user selection yet. |
 | `NSScrollView` document-view helpers and `flashScrollers()` | Partial | Stores document view; no native scrolling. |
@@ -220,7 +221,7 @@ platform fallbacks.
 | `NSAnimationContext.runAnimationGroup(...)` | Fallback | Runs closure immediately. |
 | `NSHapticFeedbackManager.perform(...)` | Fallback | No haptic hardware effect. |
 | `NSSharingService.perform(withItems:)` / `sharingServices(forItems:)` | Compile-only | Sharing integration is absent. |
-| `NSSound.play()` / `stop()` / `NSBeep()` | Fallback | No native audio playback. |
+| `NSSound.play()` / `stop()` / `NSBeep()` | Partial | Routes through shared `QuillAudioPlayerService` process-local playback state; `beep()` still emits BEL for terminal-visible feedback. |
 | `NSXPCConnection.resume()` / `suspend()` / `invalidate()` / `remoteObjectProxy()` | Compile-only | XPC is not implemented. |
 | `NSHumanReadableCopyright()`, `NSFullUserName()`, `NSFindPanelAction()` | Fallback | Deterministic helper values only. |
 
@@ -232,8 +233,8 @@ The Linux `UIKit` product combines `UIKitShim` with `QuillUIKit`.
 | --- | --- | --- |
 | `UIImage`, `UIColor`, `UIFont`, `UIScreen` aliases | Partial | Map to AppKit types when importable, otherwise to QuillFoundation fallbacks. |
 | `UIApplication.shared` | Usable | Singleton shape exists. |
-| `UIApplication.open(_:options:completionHandler:)` | Partial | Uses `NSWorkspace` when AppKit is available; otherwise completion is `false`. |
-| `UIApplication.registerForRemoteNotifications()` | Compile-only | No-op. |
+| `UIApplication.open(_:options:completionHandler:)` | Partial | Uses `NSWorkspace` on Apple platforms and `QuillWorkspace.open` on Linux; completion receives the compatibility backend result. |
+| `UIApplication.registerForRemoteNotifications()` / `unregisterForRemoteNotifications()` / `isRegisteredForRemoteNotifications` | Partial | Routes through `QuillNotificationService` process-local registration state; no native APNs/device-token registration exists on Linux. |
 | `UIApplication.setAlternateIconName(_:completionHandler:)` | Fallback | Calls completion with nil, no icon change. |
 | `UIApplication.connectedScenes`, `applicationState`, `alternateIconName` | Compile-only | Static/default metadata only. |
 | `UIScene.delegate` | Compile-only | Property only. |
@@ -255,7 +256,8 @@ The Linux `UIKit` product combines `UIKitShim` with `QuillUIKit`.
 | `UIPasteboard.general` string/data helpers | Partial | In-memory pasteboard bridge. |
 | `UIControl.setTitle(_:for:)` and value/action helpers | Compile-only | Property shape only. |
 | `UIImageView`, `UILabel`, `UIKeyCommand` initializers | Compile-only | Source compatibility only. |
-| `UNUserNotificationCenter.requestAuthorization(...)` | Fallback | Callback shape exists; no platform notification registration. |
+| `UNUserNotificationCenter.requestAuthorization(...)`, `notificationSettings()` | Partial | Routes through `QuillNotificationService`; authorization status is configurable and process-local. |
+| `UNUserNotificationCenter.setNotificationCategories`, `add`, delivered/pending request lists, removal helpers | Partial | Tracks categories, immediate deliveries, scheduled pending requests, and removals in memory; no native desktop notification is presented yet. |
 | UIKit layout engine, rendering, event delivery, accessibility, text input, collection/table data-source parity | Incomplete | Required for UIKit Parity. |
 
 ## WebKit
@@ -359,12 +361,23 @@ subset lives in `QuillUIKit`.
 
 | API or function | Linux status | Notes |
 | --- | --- | --- |
-| `CGEventSource.init?(stateID:)` | Compile-only | Source object shape only. |
+| `CGFloat` / `CGPoint` / `CGSize` / `CGRect` re-export | Usable | Direct `import CoreGraphics` geometry files can use the Swift-corelibs Foundation value types through this module. |
+| `CGAffineTransform` constructors / concatenation / inversion / `CGPoint.applying(_:)` | Usable | Pure affine math used by app geometry and path transforms; focused CoreGraphics tests cover transform application through paths. |
+| `CGPathElement` / `CGPathElementType` / `CGPath.applyWithBlock` | Usable | Recorded path elements expose Apple-shaped point counts for move, line, quad, cubic, and close callbacks. |
+| `CGPath.copy(using:)`, `CGPath(rect:transform:)`, `CGPath(roundedRect:cornerWidth:cornerHeight:transform:)`, and `CGMutablePath` rect/ellipse/line/quad/cubic/arc recording | Usable | Transform-aware path copies and constructors preserve inspectable element data; rounded rectangles, ellipses, center/radius arcs, and tangent arcs record cubic curves instead of rectangle/no-op fallbacks. |
+| `CGPath.isEmpty`, `currentPoint`, `boundingBox`, `boundingBoxOfPath`, `contains(_:using:transform:)` | Usable | Current app-facing path value behavior covers emptiness, close-subpath current points, control-point bounds, tight curve-extrema path bounds, boundary hits, transforms, winding fill, even-odd holes, and flattened curve containment. It is not a full Apple path rasterizer. |
+| `CGContext.isPathEmpty`, `currentPointOfPath`, `pathBoundingBox`, `copyPath()` | Usable | The Linux context keeps an inspectable current path even without a drawing backend; path-consuming `fillPath`, `strokePath`, and path-based `clip` clear it. |
+| `CGContext.addRects`, `addPath`, `addQuadCurve`, `addCurve`, `addArc(tangent1End:tangent2End:radius:)`, `fillPath(using:)`, `clip(using:)` | Usable | The Linux drawing shim forwards rect lists, path element streams, direct quad/cubic curves, and tangent-arc line/cubic expansions into the pluggable Cairo backend, including even-odd/winding fill-rule selection for fill and clip. These calls also update the context's shadow current path for source-compatible introspection. This is scoped backend forwarding, not full CoreGraphics raster parity. |
+| `CGContext` bitmap/state drawing (`fill`, `stroke`, `draw`, gradients, masks, blend modes, shadows, transparency layers, interpolation quality, miter limit, antialias/font toggles) | Usable | Direct bitmap contexts now cover current app/image-rendering needs, including separable/non-separable blend modes, alpha masks, blurred shadows, transparency-layer compositing, nearest/bilinear image sampling through interpolation quality, and saved/restored font smoothing/subpixel/interpolation state. GTK and Qt Cairo backends receive fill/stroke/path/image drawing state, including blend mode, shadow, miter limit, and effective antialiasing. Cairo shadow blur remains approximate/no-blur in the toolkit backend. |
+| `CGEventSource.init?(stateID:)` | Usable value surface | Source objects retain the requested state identifier. |
 | `CGEventSource.keyState(_:key:)` | Fallback | Records diagnostic and returns false. |
-| `CGEvent.init?(keyboardEventSource:virtualKey:keyDown:)` | Compile-only | Event object shape only. |
+| `CGEventType`, `CGMouseButton`, and `CGEventField` | Usable value surface | Apple-raw event type, mouse button, and common mouse/keyboard/scroll field constants are pinned by CoreGraphics tests. |
+| `CGEventMask`, `CGEventTapPlacement`, and `CGEventTapOptions` | Usable value surface | Apple-shaped event mask raw type and event-tap placement/options constants are available for source compatibility. No native event tap is installed. |
+| `CGEvent.init?(keyboardEventSource:virtualKey:keyDown:)` | Usable value surface | Keyboard events retain source, virtual key, key-down state, flags, Apple-shaped type, keycode field, and unicode keyboard payloads. |
+| `CGEvent.init?(mouseEventSource:mouseType:mouseCursorPosition:mouseButton:)`, `type`, `location`, `getIntegerValueField(_:)`, `setIntegerValueField(_:value:)` | Usable value surface | Mouse events retain source, event type, cursor location, and mutable integer fields such as button number/click/delta values. This is object-level value storage only, not native pointer injection. |
 | `CGEvent.post(tap:)` | Fallback | Records diagnostic, no synthetic input. |
-| `CGEvent.keyboardSetUnicodeString(stringLength:unicodeString:)` | Compile-only | No-op. |
-| Real event taps, keyboard state, pointer events, drawing APIs beyond imported Foundation/CoreFoundation geometry | Incomplete | Required for CoreGraphics Parity. |
+| `CGEvent.keyboardSetUnicodeString(stringLength:unicodeString:)`, `keyboardGetUnicodeString(maxStringLength:actualStringLength:unicodeString:)` | Usable value surface | Unicode payloads round-trip on the event object with Apple-shaped truncation/readback semantics; no native event posting. |
+| Real event taps, keyboard state, native pointer/keyboard injection, and broad drawing APIs beyond focused geometry/path/context forwarding | Incomplete | Required for CoreGraphics Parity. |
 
 ## Security
 
@@ -390,22 +403,31 @@ subset lives in `QuillUIKit`.
 | `SecTrustEvaluateWithError(_:_:)` | Fallback | Records diagnostic and returns true. |
 | Native secure keychain persistence, access-control enforcement, OS-enforced keychain sharing, real keychain synchronization, cross-process lookup, certificate parsing, policy evaluation, platform trust store, Secure Transport parity | Incomplete | Current keychain rows are process-local compatibility storage, and current trust fallback must not be treated as production TLS trust. |
 
+## AudioToolbox
+
+| API or function | Linux status | Notes |
+| --- | --- | --- |
+| `AudioServicesCreateSystemSoundID`, `DisposeSystemSoundID`, `PlaySystemSound`, `PlayAlertSound`, completion registration | Partial | Routes through `QuillAudioPlayerService` process-local system-sound records; native PipeWire/ALSA playback is not attached yet. |
+
 ## AVFoundation
 
 | API or function | Linux status | Notes |
 | --- | --- | --- |
-| `AVSpeechSynthesizer.speak(_:)` | Fallback | Records diagnostic and calls start/finish delegate callbacks immediately. |
-| `AVSpeechSynthesizer.stopSpeaking(at:)` | Fallback | Returns true without native speech output. |
-| `AVSpeechSynthesizer.continueSpeaking()` / `pauseSpeaking(at:)` | Compile-only | Return false. |
-| `AVSpeechUtterance.init(string:)` | Compile-only | Stores utterance metadata. |
-| `AVSpeechSynthesisVoice` initializers and voice metadata | Compile-only | Static metadata only. |
-| `AVAudioSession.sharedInstance()`, `setCategory`, `setActive` | Fallback | No native audio-session effect. |
+| `AVSpeechSynthesizer.speak(_:)` | Partial | Routes through QuillKit's speech backend, records compatibility diagnostics, tracks speaking state during synchronous callbacks, and calls start/finish delegate callbacks immediately. |
+| `AVSpeechSynthesizer.stopSpeaking(at:)` | Partial | Clears QuillKit speech state and returns true without native speech output. |
+| `AVSpeechSynthesizer.continueSpeaking()` / `pauseSpeaking(at:)` | Partial | Tracks paused speech state in `QuillSpeechBackend`; a paused compatibility utterance holds its finish callback until `continueSpeaking()`. |
+| `AVSpeechUtterance.init(string:)` | Usable | Stores source-visible utterance text and metadata. |
+| `AVSpeechSynthesisVoice` initializers, `speechVoices()`, and voice metadata | Partial | Resolve through QuillKit voice metadata; Linux default remains a compatibility voice until native synthesis lands. |
+| `AVAudioSession.sharedInstance()`, `setCategory`, `setMode`, `setActive`, category/mode/options/active readback | Partial | Routes through shared `QuillAudioSessionService` process-local state; no native PipeWire/CoreAudio audio-session policy is applied yet. |
 | `AVPlayer.init(url:)` | Compile-only | Stores URL/player shape only. |
-| `AVAudioEngine.prepare()` / `start()` / `stop()` / `reset()` | Fallback | Records diagnostics and toggles `isRunning`; no audio I/O. |
-| `AVAudioEngine.attach(_:)` / `connect(...)` | Compile-only | No real graph processing. |
-| `AVAudioNode.installTap(...)` / `removeTap(onBus:)` | Fallback | Records diagnostic, no audio tap stream. |
+| `AVAudioPlayer` data/URL initializers, `prepareToPlay`, `play`, `play(atTime:)`, `pause`, `stop`, state readback | Partial | Routes through shared `QuillAudioPlayerService` process-local playback state and extracts basic WAV duration/channel metadata from local data or file URLs; native playback is not attached yet. |
+| `AVAudioEngine.prepare()` / `start()` / `stop()` / `reset()` | Partial | Routes through `QuillAudioEngineService`; tracks prepared/running state, no audio I/O. |
+| `AVAudioEngine.attach(_:)` / `connect(...)` | Partial | Tracks process-local graph attachment and connection counts; no real graph processing. |
+| `AVAudioNode.installTap(...)` / `removeTap(onBus:)` | Partial | Tracks process-local tap registration/removal; no audio tap stream. |
 | `AVAudioFormat`, `AVAudioPCMBuffer`, `AVAudioTime` initializers | Compile-only | Data containers only. |
-| Real synthesis, playback, capture, engine graph processing, media decoding | Incomplete | Required for AVFoundation Parity. |
+| `AVCaptureSession` graph, `AVCaptureDeviceInput`, `AVCaptureVideoDataOutput`, and delegate frame delivery | Partial | Current SolderScope-shaped graph assembles, starts, stops, and delivers sample buffers through V4L2 hardware or the opt-in `QUILL_AVFOUNDATION_SYNTHETIC_CAMERA=1` fixture. |
+| `AVCaptureDevice.DiscoverySession` | Partial | Discovers V4L2 devices on Linux and prepends the opt-in synthetic fixture camera for deterministic tests/smoke. Full Apple device filtering, authorization states, and multi-camera metadata are incomplete. |
+| Real synthesis, playback, broad capture hardware parity, engine graph processing, media decoding | Incomplete | Required for AVFoundation Parity. |
 
 ## AVKit
 
@@ -418,13 +440,14 @@ subset lives in `QuillUIKit`.
 
 | API or function | Linux status | Notes |
 | --- | --- | --- |
-| `SFSpeechRecognizer.init(locale:)` | Fallback | Creates unavailable recognizer shape. |
-| `SFSpeechRecognizer.authorizationStatus()` | Fallback | Returns `.denied`. |
-| `SFSpeechRecognizer.requestAuthorization(_:)` | Fallback | Records diagnostic and returns `.denied`. |
-| `SFSpeechRecognizer.recognitionTask(with:resultHandler:)` | Fallback | Records diagnostic and returns task object only. |
-| `SFSpeechAudioBufferRecognitionRequest.append(_:)` | Compile-only | No-op. |
-| `SFSpeechRecognitionTask.cancel()` | Compile-only | No-op. |
-| Real speech recognition, audio transcription, authorization bridge | Incomplete | Required for Speech Parity. |
+| `SFSpeechRecognizer.init()` / `init(locale:)` | Usable | Creates a recognizer shape backed by QuillKit speech-recognition state. |
+| `SFSpeechRecognizer.authorizationStatus()` | Partial | Returns QuillKit's configured recognition authorization state; Linux default remains `.denied`. |
+| `SFSpeechRecognizer.requestAuthorization(_:)` | Partial | Records diagnostics and returns QuillKit's configured authorization state. |
+| `SFSpeechRecognizer.isAvailable` | Partial | Reads/writes QuillKit's configured recognition availability state. |
+| `SFSpeechRecognizer.recognitionTask(with:resultHandler:)` | Partial | Records diagnostics, returns a cancellable task object, and delivers configured compatibility results or errors. |
+| `SFSpeechAudioBufferRecognitionRequest.append(_:)` | Usable | Tracks appended buffer count for source-visible request state. |
+| `SFSpeechRecognitionTask.cancel()` / `isCancelled` | Usable | Records task cancellation state. |
+| Native speech recognition, audio transcription, microphone capture, audio bridge behavior | Incomplete | Required for Speech Parity. |
 
 ## PhotosUI and Photos
 
@@ -483,7 +506,8 @@ subset lives in `QuillUIKit`.
 | `SMAppService.mainApp` | Partial | Backed by current `QuillLaunchService`. |
 | `SMAppService.status` | Partial | Mirrors current launch-service state. |
 | `SMAppService.register()` / `unregister()` | Usable | Registers/unregisters through the current Quill launch-service abstraction. |
-| Full login item parity, privileged helpers, platform service managers | Incomplete | Required for ServiceManagement Parity. |
+| `SMLoginItemSetEnabled(_:_:)` | Partial | Enables/disables shared `QuillLaunchService` state and records the helper identifier; no native autostart file is installed yet. |
+| Full login item persistence, privileged helpers, platform service managers | Incomplete | Required for ServiceManagement Parity. |
 
 ## AsyncAlgorithms
 
@@ -544,7 +568,7 @@ scope. They do not implement standalone Apple framework behavior yet.
 | `MessageUI` | Compile-only | Re-exports `QuillFoundation` and `QuillUIKit`; mail composer behavior is incomplete. |
 | `SafariServices` | Compile-only | Re-exports `QuillFoundation` and `QuillUIKit`; Safari view services are incomplete. |
 | `MobileCoreServices` | Compile-only | Re-exports `QuillFoundation`; legacy UTI constants beyond shared fallbacks are incomplete. |
-| `LocalAuthentication` | Compile-only | Re-exports `QuillShims`; biometric/passcode auth is incomplete. |
+| `LocalAuthentication` | Partial | `LAContext.canEvaluatePolicy`, `evaluatePolicy`, `biometryType`, `LAPolicy`, `LABiometryType`, and `LAError` route through configurable QuillKit compatibility state; biometric/passcode auth remains non-native. |
 | `CoreSpotlight` | Compile-only | Re-exports `QuillShims`; indexing/search APIs are incomplete. |
 
 ## Third-Party and App-Support Package Clones
@@ -649,8 +673,8 @@ app progress can be audited with the same status ladder.
 | API or function | Linux status | Notes |
 | --- | --- | --- |
 | `WrappingHStack.init(...)` | Usable | Captures alignment, spacing, and content for current source compatibility. |
-| `WrappingHStack.body` | Partial | Renders a plain `HStack`; it does not measure and wrap children. |
-| Dynamic wrapping, line spacing, measurement, accessibility order, upstream layout parity | Incomplete | Required for WrappingHStack parity. |
+| `WrappingHStack.body` | Usable | Provides a portable `HStack` fallback outside native backends. |
+| GTK dynamic wrapping, line spacing, natural child sizing, accessibility order | Partial-real | Linux GTK renders through `GtkFlowBox`, so Enchanted prompt and completion chips wrap as rows instead of a compressed plain stack. Remaining work is pixel-level parity with the upstream package across all alignment/spacing combinations and Qt native wrapping. |
 
 ### Vortex
 
@@ -670,27 +694,28 @@ app progress can be audited with the same status ladder.
 | `getShortcut(for:)` / `setShortcut(_:for:)` | Usable | Stores shortcuts in `UserDefaults` with locking. |
 | `reset(_:)` / `resetAll()` | Usable | Restores defaults or clears stored shortcut values. |
 | `KeyboardShortcuts.Recorder.body` | Partial | Renders a text label for current settings screens. |
-| `View.onKeyboardShortcut(...)` | Compile-only | Returns `self`; actions are not registered. |
-| Native recorder UI, global shortcut registration, event delivery, conflict handling | Incomplete | Required for KeyboardShortcuts parity. |
+| `View.onKeyboardShortcut(...)` | Partial | Registers key-down handlers through QuillKit's process-local hot-key registry and keeps direct test/helper triggering for key-up handlers. |
+| `KeyboardShortcuts.trigger(_ shortcut:)` | Usable | Test/helper entry point dispatches registered key-down shortcuts through the shared QuillKit registry. |
+| Native recorder UI and desktop-global shortcut capture | Incomplete | Required for full KeyboardShortcuts parity. |
 
 ### Magnet
 
 | API or function | Linux status | Notes |
 | --- | --- | --- |
-| `Key.space`, `Key.escape`, `.character(_:)` | Compile-only | Covers current hot-key declarations. |
-| `_Modifiers` / `KeyCombo.init?` | Compile-only | Stores key/modifier payloads. |
-| `HotKey.init(...)` | Partial | Stores identifier, combo, and handler. |
-| `HotKey.register()` / `unregister()` | Compile-only | No-op; no native hot key is installed. |
-| `HotKey.trigger()` | Usable | Test helper invokes the stored handler. |
-| Global Carbon/AppKit hot-key registration, event routing, conflict detection | Incomplete | Required for Magnet parity. |
+| `Key.space`, `Key.escape`, `.character(_:)` | Usable | Covers current hot-key declarations with stable key names for the shared registry. |
+| `_Modifiers` / `KeyCombo.init?` | Usable | Stores key/modifier payloads and lowers common modifier masks into QuillKit gesture descriptors. |
+| `HotKey.init(...)` | Usable | Stores identifier, combo, handler, and registration state. |
+| `HotKey.register()` / `unregister()` | Partial | Registers in QuillKit's process-local compatibility registry with duplicate identifier/gesture detection. |
+| `HotKey.trigger()` / `HotKey.trigger(identifier:)` / `HotKey.trigger(keyCombo:)` | Usable | Direct test helper invokes the stored handler; registry triggers route only through registered hot keys. |
+| Native global Carbon/AppKit hot-key hooks and desktop event routing | Incomplete | Required for true OS-global Magnet parity. |
 
 ### Sparkle
 
 | API or function | Linux status | Notes |
 | --- | --- | --- |
-| `SPUUpdater.canCheckForUpdates` | Fallback | Always false. |
-| `SPUUpdater.checkForUpdates()` | Compile-only | No-op. |
-| `SPUStandardUpdaterController.updater` | Compile-only | Exposes an updater object for source compatibility. |
+| `SPUUpdater.canCheckForUpdates` | Partial | Reads and writes shared `QuillUpdateService` state. |
+| `SPUUpdater.checkForUpdates()` | Partial | Records a shared QuillKit update-check attempt and diagnostic; no appcast fetch is performed yet. |
+| `SPUStandardUpdaterController.updater` | Partial | Exposes an updater object backed by shared QuillKit update state. |
 | Appcast fetching, signature checks, update UI, installer/relaunch behavior | Incomplete | Required for Sparkle parity. |
 
 ### Tidemark

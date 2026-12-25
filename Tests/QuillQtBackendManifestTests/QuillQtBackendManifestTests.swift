@@ -20,7 +20,6 @@ struct QuillQtBackendManifestTests {
     }
 
     private static let expectedGenericQtCatalogProducts = [
-        "quill-enchanted-upstream-slice",
         "quill-icecubes",
         "quill-netnewswire",
         "quill-codeedit",
@@ -30,13 +29,6 @@ struct QuillQtBackendManifestTests {
     ]
 
     private static let expectedGenericQtCatalog: [String: GenericQtCatalogExpectation] = [
-        "quill-enchanted-upstream-slice": .init(
-            catalogCase: "enchantedUpstreamSlice",
-            selectedIndexEnvironmentKeys: EnchantedInitialSelection.selectedConversationIndexEnvironmentKeys + [
-                QuillGenericQtAppSnapshot.genericSelectedIndexEnvironmentKey
-            ],
-            snapshot: QuillGenericQtAppCatalog.enchantedUpstreamSlice
-        ),
         "quill-icecubes": .init(
             catalogCase: "iceCubes",
             selectedIndexEnvironmentKeys: [
@@ -99,19 +91,27 @@ struct QuillQtBackendManifestTests {
         let root = try packageRoot()
         let manifest = try String(contentsOf: root.appendingPathComponent("Package.swift"), encoding: .utf8)
 
-        #expect(manifest.contains("if quillUILinuxBuildBackend == .qt {\n        return ["))
+        #expect(manifest.contains("if quillUILinuxBuildBackend == .qt {"))
+        #expect(manifest.contains("return [\n            // Runs inside the stripped Qt graph itself."))
         #expect(manifest.contains("name: \"QuillQtBackendManifestTests\""))
         #expect(manifest.contains("products = quillCanonicalLinuxAppProducts + ["))
         #expect(manifest.contains(".executable(name: \"quill-qt-interaction-smoke\", targets: [\"QuillQtInteractionSmoke\"])"))
         #expect(manifest.contains("allPackageDependencies = quillDataPackageDependencies"))
-        #expect(manifest.contains("let quillDataPackageDependencies: [Package.Dependency] = ["))
-        #expect(manifest.contains("cSQLiteTarget,\n        quillDataMacroTarget,\n        quillDataTarget,"))
+        // `var` (not `let`): SwiftProtobuf/swift-crypto are appended only when the
+        // Signal upstream is present (Track B), so non-Signal builds stay warning-clean.
+        #expect(manifest.contains("var quillDataPackageDependencies: [Package.Dependency] = ["))
+        #expect(manifest.contains("cSQLiteTarget,\n        cCairoTarget,\n        quillDataMacroTarget,\n        quillDataTarget,"))
+        #expect(manifest.contains("let quillFoundationDependencies: [Target.Dependency] = [\"QuillKit\", \"CGdkPixbuf\"]"))
+        #expect(manifest.contains("let quillFoundationSwiftSettings: [SwiftSetting] = [\n    .unsafeFlags(gdkPixbufSwiftImporterFlags)\n]"))
+        #expect(manifest.contains("name: \"QuillFoundation\",\n            dependencies: quillFoundationDependencies,\n            path: \"Sources/QuillFoundation\",\n            swiftSettings: quillFoundationSwiftSettings"))
+        #expect(manifest.contains("name: \"AppKit\",\n            dependencies: appKitShadowDependencies,\n            path: \"Sources/QuillAppKit\",\n            swiftSettings: [\n                .swiftLanguageMode(.v5),\n                .unsafeFlags([\"-strict-concurrency=minimal\"]),\n                .unsafeFlags(gdkPixbufSwiftImporterFlags)"))
         #expect(manifest.contains("name: \"QuillEnchantedShared\""))
         #expect(manifest.contains("dependencies: [\"QuillEnchantedData\", \"QuillFoundation\"]"))
         #expect(manifest.contains("path: \"Sources/QuillEnchantedShared\""))
         #expect(manifest.contains("quillEnchantedDataTarget,"))
+        #expect(manifest.contains(".target(name: \"UniformTypeIdentifiers\", dependencies: [], path: \"Sources/UniformTypeIdentifiersShim\"),\n        .target(name: \"CoreTransferable\", dependencies: [\"UniformTypeIdentifiers\"], path: \"Sources/CoreTransferable\"),\n        .target(\n            name: \"QuillUIKit\""))
+        #expect(manifest.contains("dependencies: [\"QuillFoundation\", \"QuillKit\", \"CoreGraphics\", \"CoreTransferable\", \"UniformTypeIdentifiers\"]"))
         #expect(manifest.contains("dependencies: [.target(name: \"QuillEnchantedShared\"), \"CQuillQt6WidgetsShim\", \"QuillQtNativeRuntimeSupport\"]"))
-        #expect(manifest.contains("dependencies: [.target(name: \"QuillEnchantedShared\"), \"QuillEnchantedData\", \"CQuillQt6WidgetsShim\", \"QuillQtNativeRuntimeSupport\"]"))
         #expect(!manifest.contains("if quillUILinuxBuildBackend == .qt {\n        return []"))
     }
 
@@ -154,11 +154,6 @@ struct QuillQtBackendManifestTests {
                 #expect(!launcher.contains("executableName:"))
                 #expect(!launcher.contains("QuillQtApp.run"))
                 #expect(!launcher.contains("import QuillUIQt"))
-            case "enchantedQtNative":
-                #expect(launcher.contains("#if QUILLUI_ENCHANTED_QT_NATIVE_BACKEND"))
-                #expect(launcher.contains("import QuillEnchantedQtNativeRuntime"))
-                #expect(launcher.contains("QuillEnchantedQtNativeApp.run()"))
-                #expect(launcher.contains("#else"))
             case "wireGuardQtNative":
                 #expect(launcher.contains("#if QUILLUI_WIREGUARD_QT_NATIVE_BACKEND"))
                 #expect(launcher.contains("import QuillWireGuardQtNativeRuntime"))
@@ -189,9 +184,6 @@ struct QuillQtBackendManifestTests {
             }
 
             assertGenericQtSnapshot(expectation.snapshot, product: product, expectation: expectation)
-            if product == "quill-enchanted-upstream-slice" {
-                assertEnchantedSliceUsesSharedMetrics(expectation.snapshot)
-            }
 
             let sharedSelectionKeys = try genericSelectionEnvironmentKeys(product: product, smokeLib: smokeLib)
             #expect(
@@ -203,15 +195,47 @@ struct QuillQtBackendManifestTests {
             let decodedSnapshot = try JSONDecoder().decode(QuillGenericQtAppSnapshot.self, from: encodedSnapshot)
 
             assertGenericQtSnapshot(decodedSnapshot, product: product, expectation: expectation)
-            if product == "quill-enchanted-upstream-slice" {
-                assertEnchantedSliceUsesSharedMetrics(decodedSnapshot)
-            }
 
             #expect(decodedSnapshot.windowTitle == expectation.snapshot.windowTitle)
             #expect(decodedSnapshot.selectedIndex == expectation.snapshot.selectedIndex)
+            #expect(decodedSnapshot.presentation == expectation.snapshot.presentation)
             #expect(decodedSnapshot.items.count == expectation.snapshot.items.count)
             #expect(decodedSnapshot.sections.count == expectation.snapshot.sections.count)
             #expect(decodedSnapshot.messages.count == expectation.snapshot.messages.count)
+        }
+    }
+
+    @Test("Generated Enchanted Qt catalog uses the shared chat presentation")
+    func generatedEnchantedQtCatalogUsesSharedChatPresentation() throws {
+        let snapshot = QuillGenericQtAppCatalog.enchantedUpstreamSlice
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let encodedSnapshot = try encoder.encode(snapshot)
+        let decodedSnapshot = try JSONDecoder().decode(QuillGenericQtAppSnapshot.self, from: encodedSnapshot)
+
+        for snapshot in [snapshot, decodedSnapshot] {
+            assertEnchantedSliceUsesSharedMetrics(snapshot)
+            #expect(snapshot.presentation == .chat)
+            #expect(snapshot.windowTitle == "Quill Chat")
+            #expect(snapshot.sidebarTitle == "Quill Chat")
+            #expect(snapshot.emptyStateTitle == "Quill")
+            #expect(snapshot.emptyStateSubtitle == EnchantedCopy.emptyStateSubtitle)
+            #expect(snapshot.prompts.map(\.title) == EnchantedPromptCatalog.visibleEmptyConversationPrompts.map(\.title))
+            #expect(snapshot.prompts.map(\.systemImage) == EnchantedPromptCatalog.visibleEmptyConversationPrompts.map(\.systemImage))
+            #expect(snapshot.bottomNavigation.map(\.title) == [
+                EnchantedCopy.completionsTitle,
+                EnchantedCopy.shortcutsTitle,
+                EnchantedCopy.settingsTitle
+            ])
+            #expect(snapshot.bottomNavigation.map(\.systemImage) == [
+                EnchantedIcon.completions,
+                EnchantedIcon.shortcuts,
+                EnchantedIcon.settings
+            ])
+            #expect(snapshot.composerPlaceholder == EnchantedCopy.composerPlaceholder)
+            #expect(snapshot.noticeTitle == "Quill is unreachable.")
+            #expect(!snapshot.noticeBody.isEmpty)
+            #expect(snapshot.noticeActionTitle == EnchantedCopy.settingsTitle)
         }
     }
 
@@ -265,11 +289,27 @@ struct QuillQtBackendManifestTests {
         #expect(snapshot.selectedIndexEnvironmentKeys == QuillGenericQtAppSnapshot.defaultSelectedIndexEnvironmentKeys)
         #expect(snapshot.messagesTitle == "Activity")
         #expect(snapshot.messages.isEmpty)
+        #expect(snapshot.presentation == .standard)
+        #expect(snapshot.emptyStateTitle.isEmpty)
+        #expect(snapshot.emptyStateSubtitle.isEmpty)
+        #expect(snapshot.prompts.isEmpty)
+        #expect(snapshot.bottomNavigation.isEmpty)
+        #expect(snapshot.composerPlaceholder.isEmpty)
+        #expect(snapshot.noticeTitle.isEmpty)
+        #expect(snapshot.noticeBody.isEmpty)
+        #expect(snapshot.noticeActionTitle.isEmpty)
         #expect(snapshot.items[0].badge == "")
         #expect(snapshot.items[0].height == 76)
         #expect(snapshot.style.canvasColor == QuillGenericQtAppSnapshot.Style.desktop.canvasColor)
+        #expect(snapshot.style.headerColor == QuillGenericQtAppSnapshot.Style.desktop.headerColor)
+        #expect(snapshot.style.promptCardColor == QuillGenericQtAppSnapshot.Style.desktop.promptCardColor)
+        #expect(snapshot.style.noticeColor == QuillGenericQtAppSnapshot.Style.desktop.noticeColor)
         #expect(snapshot.style.controlBorderColor == QuillGenericQtAppSnapshot.Style.desktop.controlBorderColor)
         #expect(snapshot.style.sidebarSpacing == QuillGenericQtAppSnapshot.Style.desktop.sidebarSpacing)
+        #expect(snapshot.style.emptyStateWordmarkFontSize == QuillGenericQtAppSnapshot.Style.desktop.emptyStateWordmarkFontSize)
+        #expect(snapshot.style.headerHeight == QuillGenericQtAppSnapshot.Style.desktop.headerHeight)
+        #expect(snapshot.style.promptCardWidth == QuillGenericQtAppSnapshot.Style.desktop.promptCardWidth)
+        #expect(snapshot.style.composerEditorRadius == QuillGenericQtAppSnapshot.Style.desktop.composerEditorRadius)
         #expect(snapshot.style.primaryButtonVerticalPadding == QuillGenericQtAppSnapshot.Style.desktop.primaryButtonVerticalPadding)
         #expect(snapshot.style.listSpacing == QuillGenericQtAppSnapshot.Style.desktop.listSpacing)
         #expect(snapshot.style.messageCardRadius == QuillGenericQtAppSnapshot.Style.desktop.messageCardRadius)
@@ -291,8 +331,16 @@ struct QuillQtBackendManifestTests {
         #expect(style.primaryColor == "#202020")
         #expect(style.sidebarColor == QuillGenericQtAppSnapshot.Style.desktop.sidebarColor)
         #expect(style.cardColor == QuillGenericQtAppSnapshot.Style.desktop.cardColor)
+        #expect(style.headerColor == QuillGenericQtAppSnapshot.Style.desktop.headerColor)
+        #expect(style.promptCardColor == QuillGenericQtAppSnapshot.Style.desktop.promptCardColor)
+        #expect(style.noticeColor == QuillGenericQtAppSnapshot.Style.desktop.noticeColor)
         #expect(style.controlBorderColor == QuillGenericQtAppSnapshot.Style.desktop.controlBorderColor)
         #expect(style.sidebarSpacing == QuillGenericQtAppSnapshot.Style.desktop.sidebarSpacing)
+        #expect(style.emptyStateWordmarkFontWeight == QuillGenericQtAppSnapshot.Style.desktop.emptyStateWordmarkFontWeight)
+        #expect(style.headerPadding == QuillGenericQtAppSnapshot.Style.desktop.headerPadding)
+        #expect(style.emptyStateMaxWidth == QuillGenericQtAppSnapshot.Style.desktop.emptyStateMaxWidth)
+        #expect(style.promptGridColumns == QuillGenericQtAppSnapshot.Style.desktop.promptGridColumns)
+        #expect(style.composerMaxWidth == QuillGenericQtAppSnapshot.Style.desktop.composerMaxWidth)
         #expect(style.primaryButtonVerticalPadding == QuillGenericQtAppSnapshot.Style.desktop.primaryButtonVerticalPadding)
         #expect(style.listSpacing == QuillGenericQtAppSnapshot.Style.desktop.listSpacing)
         #expect(style.messageCardRadius == QuillGenericQtAppSnapshot.Style.desktop.messageCardRadius)
@@ -375,6 +423,9 @@ struct QuillQtBackendManifestTests {
         #expect(snapshot.style.sidebarColor == EnchantedPalette.sidebarColor)
         #expect(snapshot.style.cardColor == EnchantedPalette.cardColor)
         #expect(snapshot.style.activeCardColor == EnchantedPalette.sidebarSelectedColor)
+        #expect(snapshot.style.headerColor == EnchantedPalette.headerColor)
+        #expect(snapshot.style.promptCardColor == EnchantedPalette.cardQuietColor)
+        #expect(snapshot.style.noticeColor == EnchantedPalette.noticeColor)
         #expect(snapshot.style.primaryColor == EnchantedPalette.accentColor)
         #expect(snapshot.style.inkColor == EnchantedPalette.textColor)
         #expect(snapshot.style.mutedColor == EnchantedPalette.secondaryTextColor)
@@ -384,6 +435,24 @@ struct QuillQtBackendManifestTests {
         #expect(snapshot.style.selectedBorderColor == EnchantedPalette.controlBorderColor)
         #expect(snapshot.style.dividerColor == EnchantedPalette.hairlineColor)
         #expect(snapshot.style.controlBorderColor == EnchantedPalette.controlBorderColor)
+        #expect(snapshot.style.emptyStateWordmarkFontSize == EnchantedTypography.emptyStateWordmarkFontSize)
+        #expect(snapshot.style.emptyStateWordmarkFontWeight == EnchantedTypography.emptyStateWordmarkFontWeight)
+        #expect(snapshot.style.headerHeight == EnchantedVisualMetrics.headerHeight)
+        #expect(snapshot.style.headerPadding == EnchantedVisualMetrics.headerPadding)
+        #expect(snapshot.style.headerSpacing == EnchantedVisualMetrics.headerSpacing)
+        #expect(snapshot.style.headerTitleSpacing == EnchantedVisualMetrics.headerTitleSpacing)
+        #expect(snapshot.style.contentPadding == EnchantedVisualMetrics.contentPadding)
+        #expect(snapshot.style.emptyStateMaxWidth == EnchantedVisualMetrics.emptyStateMaxWidth)
+        #expect(snapshot.style.emptyStatePadding == EnchantedVisualMetrics.emptyStatePadding)
+        #expect(snapshot.style.emptyStateSpacing == EnchantedVisualMetrics.emptyStateSpacing)
+        #expect(snapshot.style.emptyStateHeaderSpacing == EnchantedVisualMetrics.emptyStateHeaderSpacing)
+        #expect(snapshot.style.promptGridColumns == EnchantedVisualMetrics.promptGridColumns)
+        #expect(snapshot.style.promptGridSpacing == EnchantedVisualMetrics.promptGridSpacing)
+        #expect(snapshot.style.promptCardWidth == EnchantedVisualMetrics.promptCardWidth)
+        #expect(snapshot.style.promptCardHeight == EnchantedVisualMetrics.promptCardHeight)
+        #expect(snapshot.style.promptGridWidth == EnchantedVisualMetrics.promptGridWidth)
+        #expect(snapshot.style.promptButtonPadding == EnchantedVisualMetrics.promptButtonPadding)
+        #expect(snapshot.style.promptButtonRadius == EnchantedVisualMetrics.promptButtonRadius)
         #expect(snapshot.style.sidebarPadding == EnchantedVisualMetrics.sidebarPadding)
         #expect(snapshot.style.sidebarSpacing == EnchantedVisualMetrics.sidebarSpacing)
         #expect(snapshot.style.sidebarActionSpacing == EnchantedVisualMetrics.conversationActionsSpacing)
@@ -413,6 +482,15 @@ struct QuillQtBackendManifestTests {
         #expect(snapshot.style.messageCardPaddingHorizontal == EnchantedVisualMetrics.messageBubbleHorizontalPadding)
         #expect(snapshot.style.messageCardPaddingVertical == EnchantedVisualMetrics.messageBubbleVerticalPadding)
         #expect(snapshot.style.messageCardSpacing == EnchantedVisualMetrics.messageBubbleSpacing)
+        #expect(snapshot.style.composerMinWidth == EnchantedVisualMetrics.composerMinWidth)
+        #expect(snapshot.style.composerMaxWidth == EnchantedVisualMetrics.composerMaxWidth)
+        #expect(snapshot.style.composerPadding == EnchantedVisualMetrics.composerPadding)
+        #expect(snapshot.style.composerSpacing == EnchantedVisualMetrics.composerSpacing)
+        #expect(snapshot.style.promptRowSpacing == EnchantedVisualMetrics.promptRowSpacing)
+        #expect(snapshot.style.composerMinHeight == EnchantedVisualMetrics.composerMinHeight)
+        #expect(snapshot.style.composerMaxHeight == EnchantedVisualMetrics.composerMaxHeight)
+        #expect(snapshot.style.composerEditorRadius == EnchantedVisualMetrics.composerEditorRadius)
+        #expect(snapshot.style.composerSendButtonMinWidth == EnchantedVisualMetrics.composerSendButtonMinWidth)
         #expect(snapshot.style.detailPaddingHorizontal == EnchantedVisualMetrics.contentPadding)
         #expect(snapshot.style.detailPaddingVertical == EnchantedVisualMetrics.contentPadding)
         #expect(snapshot.style.detailSpacing == EnchantedVisualMetrics.messageSpacing)

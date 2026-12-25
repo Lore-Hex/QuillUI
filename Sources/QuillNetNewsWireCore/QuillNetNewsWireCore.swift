@@ -5,6 +5,8 @@ import FoundationNetworking
 #endif
 import QuillUI
 import QuillRSParser
+import QuillRSCoreShim
+import QuillFeedFinder
 import QuillArticles
 
 /// Quill NetNewsWire content view — a self-contained RSS reader.
@@ -79,6 +81,12 @@ public struct QuillNetNewsWireContentView: View {
                 if env["QUILLUI_DISABLE_FETCH"] == "1" {
                     model.seedProfileFixtures()
                 } else {
+                    // Real-fetch path: persist read/starred + the subscribed
+                    // feed list across launches. (Fixture mode above stays
+                    // in-memory + deterministic.)
+                    model.enableFeedPersistence()
+                    model.enablePersistence()
+                    model.enableArticlePersistence()
                     Task { @MainActor in await model.loadIfNeeded(urlString: activeFeedURL) }
                     // Kick off the periodic auto-refresh Task.
                     // Skipped in profile/disable-fetch mode so the
@@ -138,6 +146,30 @@ public struct QuillNetNewsWireContentView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 6)
 
+            // Add Feed — inline subscribe-by-URL, NetNewsWire's "Add Feed"
+            // action. Uses an explicit Binding like the search field
+            // (SwiftOpenUI on Linux doesn't synthesize `$model` for
+            // @StateObject members). Clears the field on a successful add.
+            HStack(spacing: 6) {
+                TextField("Add feed URL", text: Binding(
+                    get: { model.addFeedURLText },
+                    set: { model.addFeedURLText = $0 }
+                ))
+                Button("Add") {
+                    // Real NetNewsWire behavior: the entered URL may be a
+                    // site, not a feed — discovery (vendored FeedFinder)
+                    // resolves it to the actual feed before subscribing.
+                    Task { @MainActor in
+                        if await model.addFeedDiscovering(urlString: model.addFeedURLText) {
+                            model.addFeedURLText = ""
+                        }
+                    }
+                }
+            }
+            .font(.caption)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(model.subscribedFeeds) { feed in
@@ -154,13 +186,36 @@ public struct QuillNetNewsWireContentView: View {
         .background(QuillDesktopChromeStyle.sidebarBackground)
     }
 
+    /// NetNewsWire-style smart-feed icon: an orange calendar for
+    /// Today, a blue unread dot for All Unread, a yellow filled
+    /// star for Starred. Uses mapped SF Symbols (`calendar`,
+    /// `star.fill`) so the GTK backend renders them too; All
+    /// Unread is a `Circle` shape because the fork's Material map
+    /// has no `circle.fill` glyph — and a blue dot reads as
+    /// "unread" anyway.
+    @ViewBuilder
+    private func smartFeedIcon(_ kind: SmartFeed) -> some View {
+        switch kind {
+        case .today:
+            Image(systemName: "calendar")
+                .font(.caption)
+                .foregroundColor(.orange)
+        case .allUnread:
+            Circle()
+                .fill(Color.blue)
+                .frame(width: 9, height: 9)
+        case .starred:
+            Image(systemName: "star.fill")
+                .font(.caption)
+                .foregroundColor(.yellow)
+        }
+    }
+
     private func smartFeedRow(_ kind: SmartFeed) -> some View {
         let count = model.count(for: kind)
-        return HStack(spacing: 6) {
-            Text(kind.symbol)
-                .font(.caption)
-                .foregroundColor(.blue)
-                .frame(width: 14, alignment: .leading)
+        return HStack(spacing: 8) {
+            smartFeedIcon(kind)
+                .frame(width: 16, alignment: .center)
             Text(kind.displayName)
                 .font(.subheadline)
                 .lineLimit(1)
@@ -179,20 +234,45 @@ public struct QuillNetNewsWireContentView: View {
         .contentShape(Rectangle())
     }
 
+    /// Favicon stand-in: a colored rounded tile with the feed's
+    /// first initial. SwiftOpenUI has no remote-image view, so a
+    /// monogram gives each feed a stable visual identity (like
+    /// NetNewsWire's favicons) using only GTK-safe shapes + text.
+    private func monogramTile(for feed: Feed) -> some View {
+        let initial = feed.title.first.map { String($0).uppercased() } ?? "?"
+        return ZStack {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Self.monogramColor(for: feed.title))
+            Text(initial)
+                .font(.caption2).bold()
+                .foregroundColor(.white)
+        }
+        .frame(width: 18, height: 18)
+    }
+
+    /// Deterministic per-feed tint (NOT String.hashValue — that is
+    /// randomized per process, so the color would change every
+    /// launch). A stable scalar sum keeps a feed's monogram color
+    /// constant across runs.
+    private static func monogramColor(for title: String) -> Color {
+        let palette: [Color] = [.blue, .orange, .green, .red, .purple, .gray]
+        let h = title.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
+        return palette[h % palette.count]
+    }
+
     private func feedRow(_ feed: Feed) -> some View {
         let isSelected = (model.selectedSmartFeed == nil) && (model.selectedFeedID == feed.id)
         let unread = model.unreadCount(forFeed: feed.id)
-        return HStack(spacing: 6) {
+        return HStack(spacing: 8) {
+            monogramTile(for: feed)
             Text(feed.title)
                 .font(.subheadline)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if unread > 0 {
-                // Compact NetNewsWire-style unread badge. Only
-                // the active feed shows a count today because the
-                // model hasn't yet cached items for inactive
-                // feeds — persistence iteration enables badges
-                // for every subscription.
+                // Compact NetNewsWire-style unread badge. Counts come from
+                // the active timeline when selected, and from the persisted
+                // article cache for inactive subscriptions.
                 Text("\(unread)")
                     .font(.caption2)
                     .fontWeight(.bold)
@@ -261,21 +341,23 @@ public struct QuillNetNewsWireContentView: View {
     private func articleRow(_ item: RSSArticleRow) -> some View {
         let isUnread = !model.isRead(id: item.id)
         let isStarred = model.isStarred(id: item.id)
-        return HStack(alignment: .top, spacing: 6) {
-            // Unread indicator: an upstream-NetNewsWire-style filled
-            // circle in the leading gutter. Reserves the same width
-            // even when read so titles don't shift on mark-as-read.
-            Text(isUnread ? "•" : " ")
-                .font(.subheadline)
-                .foregroundColor(.blue)
-                .frame(width: 10, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
+        return HStack(alignment: .top, spacing: 8) {
+            // Unread indicator: a filled blue Circle (matches the
+            // sidebar's All Unread dot). Always reserves width so
+            // titles don't shift on mark-as-read; opacity hides it
+            // when the article is read.
+            Circle()
+                .fill(Color.blue)
+                .frame(width: 8, height: 8)
+                .opacity(isUnread ? 1 : 0)
+                .padding(.top, 5)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     Text(item.title)
                         .font(.subheadline)
                         .fontWeight(isUnread ? .bold : .regular)
                         .lineLimit(2)
-                        .frame(width: isStarred ? 226 : 244, alignment: .leading)
+                        .frame(width: isStarred ? 214 : 232, alignment: .leading)
                     if isStarred {
                         Text("★")
                             .font(.caption)
@@ -283,17 +365,25 @@ public struct QuillNetNewsWireContentView: View {
                             .frame(width: 14, alignment: .trailing)
                     }
                 }
-                if !item.publishedSummary.isEmpty {
-                    Text(item.publishedSummary)
+                // Two-line body preview, like NetNewsWire's timeline.
+                if !item.snippet.isEmpty {
+                    Text(item.snippet)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                        .frame(width: 232, alignment: .leading)
+                }
+                if !item.timelineDateText.isEmpty {
+                    Text(item.timelineDateText)
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                        .frame(width: 244, alignment: .leading)
+                        .frame(width: 232, alignment: .leading)
                 }
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(height: 74, alignment: .leading)
+        .padding(.vertical, 7)
+        .frame(height: 96, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(model.selectedID == item.id ? QuillDesktopChromeStyle.selectedRowBackground : Color.clear)
         .cornerRadius(QuillDesktopChromeStyle.selectedRowCornerRadius)
@@ -306,11 +396,25 @@ public struct QuillNetNewsWireContentView: View {
                 .font(.caption2)
                 .foregroundColor(.secondary)
             Spacer()
-            Button(model.isLoading ? "Refreshing…" : "Refresh") {
-                Task { @MainActor in await model.refresh(urlString: activeFeedURL) }
-            }
-            .font(.caption2)
-            .disabled(model.isLoading)
+            // Mark All as Read (checkmark.circle), like NetNewsWire's toolbar
+            // action; tinted blue when the timeline has unread items, gray
+            // (a no-op) once everything is read.
+            Image(systemName: "checkmark.circle")
+                .font(.caption2)
+                .foregroundColor(model.hasUnreadInTimeline ? .blue : .secondary)
+                .contentShape(Rectangle())
+                .onTapGesture { model.markAllRead() }
+            // SF-Symbol refresh control (arrow.clockwise), like NetNewsWire's
+            // toolbar refresh; grays out + ignores taps while a load is in
+            // flight instead of a disabled text button.
+            Image(systemName: "arrow.clockwise")
+                .font(.caption2)
+                .foregroundColor(model.isLoading ? .secondary : .blue)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard !model.isLoading else { return }
+                    Task { @MainActor in await model.refresh(urlString: activeFeedURL) }
+                }
         }
         .padding(10)
     }
@@ -319,28 +423,69 @@ public struct QuillNetNewsWireContentView: View {
         Group {
             if let item = model.selectedDetail {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(item.title).font(.title).bold()
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            // Star toggle in the detail header. A
-                            // filled glyph when starred, hollow when
-                            // not — same affordance as upstream
-                            // NetNewsWire's toolbar star button.
-                            Button(model.isStarred(id: item.id) ? "★" : "☆") {
-                                model.toggleStarred(id: item.id)
+                    VStack(alignment: .leading, spacing: 16) {
+                        // Source row: feed name (colored) · author,
+                        // with the star toggle pinned right. Mirrors
+                        // NetNewsWire's article header.
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(model.feedTitle ?? "")
+                                .font(.subheadline).bold()
+                                .foregroundColor(.blue)
+                                .lineLimit(1)
+                            if let author = item.author, !author.isEmpty {
+                                Text("·").foregroundColor(.secondary)
+                                Text(author)
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
                             }
-                            .font(.title2)
+                            Spacer()
+                            // Previous / next article — like NetNewsWire's
+                            // article navigation; grayed at the timeline ends.
+                            Image(systemName: "chevron.up")
+                                .font(.subheadline)
+                                .foregroundColor(model.canSelectPrevious ? .blue : .secondary)
+                                .contentShape(Rectangle())
+                                .onTapGesture { model.selectPreviousItem() }
+                            Image(systemName: "chevron.down")
+                                .font(.subheadline)
+                                .foregroundColor(model.canSelectNext ? .blue : .secondary)
+                                .contentShape(Rectangle())
+                                .onTapGesture { model.selectNextItem() }
+                            // Star toggle — same affordance as upstream
+                            // NetNewsWire's article-toolbar star button.
+                            Image(systemName: model.isStarred(id: item.id) ? "star.fill" : "star")
+                                .font(.title3)
+                                .foregroundColor(model.isStarred(id: item.id) ? .yellow : .secondary)
+                                .contentShape(Rectangle())
+                                .onTapGesture { model.toggleStarred(id: item.id) }
                         }
+                        // Headline.
+                        Text(item.title)
+                            .font(.title).bold()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        // Date in NetNewsWire's small-caps style.
                         if !item.publishedSummary.isEmpty {
-                            Text(item.publishedSummary)
+                            Text(item.publishedSummary.uppercased())
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                         Divider()
-                        Text(item.plainTextBody)
-                            .font(.body)
-                            .lineSpacing(4)
+                        // Body — one Text per parsed paragraph so a
+                        // multi-paragraph article renders with real
+                        // spacing instead of a single run-on blob.
+                        if !item.bodyParagraphs.isEmpty {
+                            ForEach(Array(item.bodyParagraphs.enumerated()), id: \.offset) { _, paragraph in
+                                Text(paragraph)
+                                    .font(.body)
+                                    .lineSpacing(6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        } else {
+                            Text(item.plainTextBody)
+                                .font(.body)
+                                .lineSpacing(6)
+                        }
                         if let url = item.linkURL {
                             Divider()
                             // SwiftOpenUI's `Link` takes `destination: String`;
@@ -384,26 +529,44 @@ public struct RSSItem: Identifiable, Hashable, Sendable {
     public let title: String
     public let link: String?
     public let pubDate: String?
+    /// Raw publication `Date` when the feed parser produced one. Drives the
+    /// timeline's relative "time ago" display; nil for string-only fixtures
+    /// or feeds without a parseable date (the row falls back to `pubDate`).
+    public let publishedDate: Date?
     public let descriptionHTML: String?
+    /// Byline shown under the title in the detail header. nil when
+    /// the feed didn't carry an `<author>` / `<dc:creator>`.
+    public let author: String?
     public let linkURL: URL?
     public let publishedSummary: String
     public let plainTextBody: String
+    /// Ordered display paragraphs parsed from `descriptionHTML`.
+    /// The detail pane renders these so multi-paragraph articles
+    /// read like NetNewsWire's article view; `plainTextBody`
+    /// remains the flattened form used for timeline snippets +
+    /// search.
+    public let bodyParagraphs: [String]
 
     public init(
         id: String,
         title: String,
         link: String?,
         pubDate: String?,
-        descriptionHTML: String?
+        publishedDate: Date? = nil,
+        descriptionHTML: String?,
+        author: String? = nil
     ) {
         self.id = id
         self.title = title
         self.link = link
         self.pubDate = pubDate
+        self.publishedDate = publishedDate
         self.descriptionHTML = descriptionHTML
+        self.author = author
         self.linkURL = link.flatMap { URL(string: $0) }
         self.publishedSummary = pubDate ?? ""
-        self.plainTextBody = (descriptionHTML ?? "").stripBasicHTML()
+        self.plainTextBody = HTMLText.plainText(fromHTML: descriptionHTML ?? "")
+        self.bodyParagraphs = HTMLText.paragraphs(fromHTML: descriptionHTML ?? "")
     }
 }
 
@@ -411,37 +574,19 @@ public struct RSSArticleRow: Identifiable, Hashable, Sendable {
     public let id: String
     public let title: String
     public let publishedSummary: String
+    /// Raw publication `Date` (threaded from `RSSItem`) for the timeline's
+    /// relative "time ago" rendering; nil falls back to `publishedSummary`.
+    public let publishedDate: Date?
+    /// Short plain-text preview shown under the title, like
+    /// NetNewsWire's two-line timeline snippet.
+    public let snippet: String
 
-    public init(id: String, title: String, publishedSummary: String) {
+    public init(id: String, title: String, publishedSummary: String, publishedDate: Date? = nil, snippet: String = "") {
         self.id = id
         self.title = title
         self.publishedSummary = publishedSummary
-    }
-
-    public init(item: RSSItem) {
-        self.init(id: item.id, title: item.title, publishedSummary: item.publishedSummary)
-    }
-}
-
-public struct RSSArticleDetail: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public let publishedSummary: String
-    public let plainTextBody: String
-    public let linkURL: URL?
-
-    public init(
-        id: String,
-        title: String,
-        publishedSummary: String,
-        plainTextBody: String,
-        linkURL: URL?
-    ) {
-        self.id = id
-        self.title = title
-        self.publishedSummary = publishedSummary
-        self.plainTextBody = plainTextBody
-        self.linkURL = linkURL
+        self.publishedDate = publishedDate
+        self.snippet = snippet
     }
 
     public init(item: RSSItem) {
@@ -449,7 +594,55 @@ public struct RSSArticleDetail: Identifiable, Hashable, Sendable {
             id: item.id,
             title: item.title,
             publishedSummary: item.publishedSummary,
+            publishedDate: item.publishedDate,
+            snippet: HTMLText.snippet(fromPlainText: item.plainTextBody)
+        )
+    }
+
+    /// Timeline date label: a relative "time ago" / short date derived from
+    /// `publishedDate` via the shared `QuillFoundation.RelativeTime` (matching
+    /// NetNewsWire's compact timeline) when present, else the absolute
+    /// `publishedSummary` fallback used by string-only fixtures.
+    public var timelineDateText: String {
+        publishedDate.map { RelativeTime.string(for: $0, now: Date()) } ?? publishedSummary
+    }
+}
+
+public struct RSSArticleDetail: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let author: String?
+    public let publishedSummary: String
+    public let plainTextBody: String
+    public let bodyParagraphs: [String]
+    public let linkURL: URL?
+
+    public init(
+        id: String,
+        title: String,
+        author: String? = nil,
+        publishedSummary: String,
+        plainTextBody: String,
+        bodyParagraphs: [String] = [],
+        linkURL: URL?
+    ) {
+        self.id = id
+        self.title = title
+        self.author = author
+        self.publishedSummary = publishedSummary
+        self.plainTextBody = plainTextBody
+        self.bodyParagraphs = bodyParagraphs
+        self.linkURL = linkURL
+    }
+
+    public init(item: RSSItem) {
+        self.init(
+            id: item.id,
+            title: item.title,
+            author: item.author,
+            publishedSummary: item.publishedSummary,
             plainTextBody: item.plainTextBody,
+            bodyParagraphs: item.bodyParagraphs,
             linkURL: item.linkURL
         )
     }
@@ -480,10 +673,11 @@ public struct Feed: Identifiable, Hashable, Sendable {
 
 /// Virtual feed kinds that aggregate articles by status or age
 /// rather than by source. Upstream NetNewsWire pins these to
-/// the top of the sidebar above the subscribed-feed list. The
-/// active feed's items are filtered through whichever kind is
-/// selected; cross-feed aggregation arrives with the
-/// persistence iteration.
+/// the top of the sidebar above the subscribed-feed list. Smart
+/// feeds operate over the selected feed plus any persisted cached
+/// timelines, which gives the Linux port useful all-feed unread
+/// and starred behavior before the full upstream account database
+/// is available.
 public enum SmartFeed: String, CaseIterable, Identifiable, Sendable {
     case today
     case allUnread
@@ -573,6 +767,26 @@ final class RSSReaderModel: ObservableObject {
     /// star toggle in the detail header.
     @Published private(set) var starredArticleIDs: Set<String> = []
 
+    /// Optional SQLite persistence (RSSReadStateStore) for read/starred state.
+    /// Off in fixture/test mode so those stay deterministic; the app turns it
+    /// on for the real-fetch path via `enablePersistence()`.
+    private var stateStore: RSSReadStateStore?
+
+    /// Optional SQLite persistence (RSSFeedListStore) for the subscribed feed
+    /// list, so OPML imports / additions survive relaunch. Same opt-in shape.
+    private var feedStore: RSSFeedListStore?
+
+    /// Optional SQLite article timeline cache. This is the first bridge toward
+    /// NetNewsWire's real database behavior: restore content before the network
+    /// returns and compute unread/starred badges for inactive feeds.
+    private var articleStore: RSSArticleCacheStore?
+    private var cachedItemsByFeed: [Feed.ID: [RSSItem]] = [:]
+
+    /// Private published revision used to notify SwiftUI/SwiftOpenUI when
+    /// cache-backed counts change even though `cachedItemsByFeed` itself stays
+    /// an implementation detail.
+    @Published private var cachedFeedRevision = 0
+
     /// Live search query bound to the timeline filter field.
     /// Empty string → no filter (filteredRows == rows). Matching
     /// is case-insensitive and runs against the article title
@@ -612,6 +826,9 @@ final class RSSReaderModel: ObservableObject {
     /// through `selectedFeedID`.
     @Published var subscribedFeeds: [Feed]
     @Published var selectedFeedID: Feed.ID?
+    /// Text in the inline "Add Feed" field (sidebar). Cleared on a successful
+    /// subscribe via `addFeed`.
+    @Published var addFeedURLText: String = ""
 
     private var didStartInitialLoad = false
     private let initialSelectionEnvironment: [String: String]
@@ -648,6 +865,7 @@ final class RSSReaderModel: ObservableObject {
         guard id != selectedFeedID || wasShowingSmartFeed else { return }
         selectedFeedID = id
         selectItem(id: nil)
+        loadCachedItemsForSelectedFeed(selectFirstIfAvailable: true)
         didStartInitialLoad = true
         await fetch(urlString: feed.url)
     }
@@ -691,6 +909,25 @@ final class RSSReaderModel: ObservableObject {
               index > 0
         else { return }
         selectItem(id: pool[index - 1].id)
+    }
+
+    /// Whether a later article exists to step to — drives the detail view's
+    /// next-article button (grayed at the end of the timeline).
+    var canSelectNext: Bool {
+        let pool = filteredItems
+        guard let id = selectedID, let i = pool.firstIndex(where: { $0.id == id }) else {
+            return !pool.isEmpty
+        }
+        return pool.index(after: i) < pool.endIndex
+    }
+
+    /// Whether an earlier article exists — drives the previous-article button.
+    var canSelectPrevious: Bool {
+        let pool = filteredItems
+        guard let id = selectedID, let i = pool.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        return i > pool.startIndex
     }
 
     /// Mark the current article read and advance to the next.
@@ -737,7 +974,131 @@ final class RSSReaderModel: ObservableObject {
         if selectedFeedID == nil {
             selectedFeedID = subscribedFeeds.first?.id
         }
+        if added > 0 { persistFeedList() }
         return added
+    }
+
+    /// Subscribe to a single feed by URL — the NetNewsWire "Add Feed" action.
+    /// Validates the URL (must be http/https with a host), derives a display
+    /// title from `title` or the host, and merges it through the same
+    /// dedupe/persist path as OPML import. Returns true if a new feed was added
+    /// (false for an invalid URL or a feed already subscribed).
+    @discardableResult
+    func addFeed(urlString: String, title: String? = nil) -> Bool {
+        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmedURL),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return false
+        }
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle! : host
+        return mergeImportedFeeds([Feed(title: displayTitle, url: trimmedURL)]) > 0
+    }
+
+    /// The real NetNewsWire "Add Feed" flow: normalize the entered string
+    /// (RSCore `normalizedURL` — scheme-less and `feed:`-prefixed input
+    /// works), fetch it, and let the real FeedFinder decide what it is. A
+    /// feed subscribes directly, titled from the parsed feed; an HTML page
+    /// has its discovered candidates fetched best-first until one parses as
+    /// a feed. Mirrors upstream `FeedFinder.find(url:)` minus the concurrent
+    /// DownloadSession — candidates are tried sequentially in score order,
+    /// so the first confirmed candidate is the best-scored one.
+    ///
+    /// `fetch` is an injection seam for tests (nil → `URLSession.shared`
+    /// with the standard User-Agent, same as `fetch(urlString:)`).
+    @discardableResult
+    func addFeedDiscovering(
+        urlString: String,
+        fetch: ((URL) async throws -> Data)? = nil
+    ) async -> Bool {
+        let normalized = urlString.normalizedURL
+        guard let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            setError("Invalid URL")
+            return false
+        }
+        // Production path: the REAL upstream FeedFinder.find(url:) — special-case
+        // URLs, micro.blog 404 fallback, HTTP status handling, <head> links, and
+        // concurrent body-candidate verification, all via the RSWeb Downloader
+        // (with ActivityLog visibility). The injected-fetcher path below stays
+        // verbatim as the socket-free seam the tests pin.
+        guard let fetcher = fetch else {
+            do {
+                let specifiers = try await FeedFinder.find(url: url)
+                guard let best = FeedSpecifier.bestFeed(in: specifiers) else {
+                    setError("No feed found at \(normalized)")
+                    return false
+                }
+                // Titled from the discovered feed itself, same as the seam path:
+                // prefer the specifier's HTML-link title, else parse the feed.
+                var title = best.title
+                if title == nil, let feedURL = URL(string: best.urlString),
+                   let (feedData, _) = try? await FeedFinder.downloadAndLog(feedURL),
+                   let feedData {
+                    title = RSSFeedParser.parseUpstream(data: feedData, url: best.urlString).title
+                }
+                setError(nil)
+                return addFeed(urlString: best.urlString, title: title)
+            } catch {
+                setError("\(error)")
+                return false
+            }
+        }
+        setError(nil)
+        let data: Data
+        do {
+            data = try await fetcher(url)
+        } catch {
+            setError("\(error)")
+            return false
+        }
+        switch AddFeedDiscovery.outcome(forResponseData: data, urlString: normalized) {
+        case .feed:
+            let parsed = RSSFeedParser.parseUpstream(data: data, url: normalized)
+            return addFeed(urlString: normalized, title: parsed.title)
+        case .candidates(let candidates):
+            for candidate in candidates {
+                guard let candidateURL = URL(string: candidate),
+                      let candidateData = try? await fetcher(candidateURL) else {
+                    continue
+                }
+                if case .feed = AddFeedDiscovery.outcome(forResponseData: candidateData, urlString: candidate) {
+                    let parsed = RSSFeedParser.parseUpstream(data: candidateData, url: candidate)
+                    return addFeed(urlString: candidate, title: parsed.title)
+                }
+            }
+            setError("No feed found at \(normalized)")
+            return false
+        case .none:
+            setError("No feed found at \(normalized)")
+            return false
+        }
+    }
+
+    /// Unsubscribe from a feed by id — the NetNewsWire "Delete Feed" action.
+    /// Removes it from the subscribed list; if the removed feed was the current
+    /// selection, the selection moves to the first remaining feed (or nil when
+    /// the list becomes empty). Persists the new list. Returns true if a feed
+    /// was removed (false if no subscribed feed had that id).
+    @discardableResult
+    func removeFeed(id: Feed.ID) -> Bool {
+        guard let index = subscribedFeeds.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        subscribedFeeds.remove(at: index)
+        if selectedFeedID == id {
+            selectedFeedID = subscribedFeeds.first?.id
+            loadCachedItemsForSelectedFeed(selectFirstIfAvailable: true)
+        }
+        cachedItemsByFeed[id] = nil
+        bumpCachedFeedRevision()
+        try? articleStore?.remove(feedID: id)
+        persistFeedList()
+        return true
     }
 
     /// Serialize the current subscribed feed list as OPML 2.0.
@@ -806,9 +1167,11 @@ final class RSSReaderModel: ObservableObject {
             let upstreamArticles = RSSFeedParser.parseUpstreamArticles(
                 data: data, url: urlString
             )
+            let parsedItems = Array(parsed.items.prefix(50))
             self.setFeedTitle(parsed.title)
-            self.setItems(Array(parsed.items.prefix(50)))
+            self.setItems(parsedItems)
             self.articles = Array(upstreamArticles.prefix(50))
+            self.cacheFetchedItems(parsedItems, fallbackFeedURL: urlString)
             if self.selectedID == nil {
                 self.selectItem(id: self.preferredInitialItemID(in: self.items))
             }
@@ -877,6 +1240,7 @@ final class RSSReaderModel: ObservableObject {
     func markRead(id: String) {
         if readArticleIDs.insert(id).inserted {
             // didSet on readArticleIDs handles status text refresh.
+            persistState(for: id)
         }
     }
 
@@ -889,6 +1253,25 @@ final class RSSReaderModel: ObservableObject {
         } else {
             readArticleIDs.insert(selectedID)
         }
+        persistState(for: selectedID)
+    }
+
+    /// Mark every article currently shown in the timeline as read —
+    /// upstream NetNewsWire's "Mark All as Read" toolbar action. Unions the
+    /// visible IDs into `readArticleIDs` in a single assignment so the status
+    /// text refreshes once rather than per-article.
+    func markAllRead() {
+        let union = readArticleIDs.union(filteredRows.map(\.id))
+        if union != readArticleIDs {
+            readArticleIDs = union
+            persistAllState()
+        }
+    }
+
+    /// True when any article in the current timeline is unread — drives the
+    /// Mark All as Read control's tinted/no-op state.
+    var hasUnreadInTimeline: Bool {
+        filteredRows.contains { !readArticleIDs.contains($0.id) }
     }
 
     func isRead(id: String) -> Bool {
@@ -908,6 +1291,7 @@ final class RSSReaderModel: ObservableObject {
         } else {
             starredArticleIDs.insert(id)
         }
+        persistState(for: id)
     }
 
     /// Toggle starred state on the currently-selected article.
@@ -917,39 +1301,162 @@ final class RSSReaderModel: ObservableObject {
         toggleStarred(id: selectedID)
     }
 
+    // MARK: - Read/starred persistence
+
+    /// Turn on SQLite persistence and merge any previously-saved read/starred
+    /// state into the in-memory sets. Best-effort: a store that can't open
+    /// (e.g. a read-only home dir) silently leaves state in memory. The app
+    /// calls this on the real-fetch path; fixtures/tests leave it off so they
+    /// stay deterministic. `store` is injectable for tests.
+    func enablePersistence(store: RSSReadStateStore? = nil) {
+        guard let store = store ?? (try? RSSReadStateStore(url: RSSReadStateStore.defaultURL())) else { return }
+        stateStore = store
+        if let loaded = try? store.load() {
+            if !loaded.read.isEmpty { readArticleIDs.formUnion(loaded.read) }
+            if !loaded.starred.isEmpty { starredArticleIDs.formUnion(loaded.starred) }
+        }
+    }
+
+    /// Persist one article's current read/starred flags. No-op without a store.
+    private func persistState(for id: String) {
+        try? stateStore?.setState(
+            articleID: id,
+            isRead: readArticleIDs.contains(id),
+            isStarred: starredArticleIDs.contains(id)
+        )
+    }
+
+    /// Persist the whole read/starred set in one batch (for bulk actions).
+    private func persistAllState() {
+        try? stateStore?.replaceAll(read: readArticleIDs, starred: starredArticleIDs)
+    }
+
+    /// Turn on feed-list persistence. Loads a previously-saved subscription
+    /// list (the source of truth once it exists); on first run, persists the
+    /// current seed list so it's there next launch. Best-effort; injectable
+    /// for tests. Kept separate from `enablePersistence` so each store can be
+    /// exercised in isolation.
+    func enableFeedPersistence(store: RSSFeedListStore? = nil) {
+        guard let store = store ?? (try? RSSFeedListStore(url: RSSFeedListStore.defaultURL())) else { return }
+        feedStore = store
+        if let loaded = try? store.load(), !loaded.isEmpty {
+            subscribedFeeds = loaded
+            if selectedFeedID == nil || !loaded.contains(where: { $0.id == selectedFeedID }) {
+                selectedFeedID = loaded.first?.id
+            }
+        } else {
+            try? store.replaceAll(subscribedFeeds)
+        }
+    }
+
+    /// Persist the current subscription list (no-op without a store).
+    private func persistFeedList() {
+        try? feedStore?.replaceAll(subscribedFeeds)
+    }
+
+    /// Turn on article timeline caching. Loads every cached feed timeline into
+    /// memory and, when the selected feed has cached content, shows it
+    /// immediately while the network refresh runs.
+    func enableArticlePersistence(store: RSSArticleCacheStore? = nil) {
+        guard let store = store ?? (try? RSSArticleCacheStore(url: RSSArticleCacheStore.defaultURL())) else { return }
+        articleStore = store
+        if let loaded = try? store.loadAll() {
+            cachedItemsByFeed = loaded
+            bumpCachedFeedRevision()
+            loadCachedItemsForSelectedFeed(selectFirstIfAvailable: selectedID == nil)
+        }
+    }
+
+    private func loadCachedItemsForSelectedFeed(selectFirstIfAvailable: Bool) {
+        guard let selectedFeedID else {
+            if items.isEmpty { return }
+            setItems([])
+            articles = []
+            selectItem(id: nil)
+            return
+        }
+        guard let cached = cachedItemsByFeed[selectedFeedID], !cached.isEmpty else {
+            setItems([])
+            articles = []
+            selectItem(id: nil)
+            return
+        }
+        setItems(cached)
+        articles = []
+        if selectFirstIfAvailable, selectedID == nil {
+            selectItem(id: preferredInitialItemID(in: cached))
+        }
+    }
+
+    private func cacheFetchedItems(_ fetchedItems: [RSSItem], fallbackFeedURL: String) {
+        let feedID = selectedFeedID ?? fallbackFeedURL
+        cachedItemsByFeed[feedID] = fetchedItems
+        bumpCachedFeedRevision()
+        try? articleStore?.replaceAll(feedID: feedID, items: fetchedItems)
+    }
+
+    private func bumpCachedFeedRevision() {
+        cachedFeedRevision &+= 1
+        updateStatusText()
+    }
+
     /// Count of starred items in the currently-loaded timeline.
-    /// Doesn't yet aggregate across feeds (the smart-feed iteration
-    /// will introduce a separate fetch-all-starred view).
+    /// Aggregates the selected timeline plus cached inactive feeds.
     var starredCount: Int {
-        items.reduce(0) { acc, item in
+        timelineItemsForAllFeeds.reduce(0) { acc, item in
             acc + (starredArticleIDs.contains(item.id) ? 1 : 0)
         }
     }
 
-    /// Item count for a given smart feed against the
-    /// currently-loaded timeline. Used by the feedsPane badge
-    /// next to each Smart Feed row. Persistence iteration will
-    /// switch this to a cross-feed aggregation.
+    /// Item count for a given smart feed across cached feeds. Used by the
+    /// feedsPane badge next to each Smart Feed row.
     func count(for smart: SmartFeed) -> Int {
         switch smart {
         case .today:
             let cutoff = Date().addingTimeInterval(-86_400)
-            return articles.reduce(0) { acc, article in
-                acc + ((article.datePublished.map { $0 >= cutoff }) == true ? 1 : 0)
+            return timelineItemsForAllFeeds.reduce(0) { acc, item in
+                acc + ((publishedDate(for: item).map { $0 >= cutoff }) == true ? 1 : 0)
             }
-        case .allUnread: return unreadCount
+        case .allUnread: return allUnreadCount
         case .starred:   return starredCount
         }
     }
 
-    /// Unread count for a subscribed feed. Today only the
-    /// active feed has loaded items, so the count is exact for
-    /// the selected feed and 0 for everything else. When the
-    /// persistence iteration lands a per-feed article cache,
-    /// this will report accurate counts for every subscription.
+    /// Unread count for a subscribed feed. Exact for the selected feed's live
+    /// timeline; cache-backed for inactive feeds.
     func unreadCount(forFeed feedID: Feed.ID) -> Int {
-        guard feedID == selectedFeedID else { return 0 }
-        return unreadCount
+        let feedItems = timelineItemsByFeed[feedID] ?? []
+        return feedItems.reduce(0) { acc, item in
+            acc + (readArticleIDs.contains(item.id) ? 0 : 1)
+        }
+    }
+
+    private var timelineItemsByFeed: [Feed.ID: [RSSItem]] {
+        var grouped = cachedItemsByFeed
+        if let selectedFeedID {
+            grouped[selectedFeedID] = items
+        } else if grouped.isEmpty, !items.isEmpty {
+            grouped[""] = items
+        }
+        return grouped
+    }
+
+    private var timelineItemsForAllFeeds: [RSSItem] {
+        let grouped = timelineItemsByFeed
+        guard !subscribedFeeds.isEmpty else {
+            return grouped.values.flatMap { $0 }
+        }
+        return subscribedFeeds.flatMap { grouped[$0.id] ?? [] }
+    }
+
+    private var smartFeedBaseItems: [RSSItem] {
+        timelineItemsForAllFeeds
+    }
+
+    private var allUnreadCount: Int {
+        timelineItemsForAllFeeds.reduce(0) { acc, item in
+            acc + (readArticleIDs.contains(item.id) ? 0 : 1)
+        }
     }
 
     /// Items in the current timeline that match the active smart
@@ -958,23 +1465,12 @@ final class RSSReaderModel: ObservableObject {
     /// feed runs first so the search field narrows whatever the
     /// smart-feed view is showing.
     var filteredItems: [RSSItem] {
-        var pool = items
+        var pool = selectedSmartFeed == nil ? items : smartFeedBaseItems
         if let smart = selectedSmartFeed {
             switch smart {
             case .today:
-                // Use the parallel articles array (real Date from
-                // upstream DateParser) to determine which uniqueIDs
-                // fall inside the last-24h window, then narrow
-                // items to that set so the existing RSSItem render
-                // path keeps working unchanged.
                 let cutoff = Date().addingTimeInterval(-86_400)
-                let todayIDs = Set(articles.compactMap { article -> String? in
-                    guard let published = article.datePublished, published >= cutoff else {
-                        return nil
-                    }
-                    return article.uniqueID
-                })
-                pool = pool.filter { todayIDs.contains($0.id) }
+                pool = pool.filter { (publishedDate(for: $0).map { $0 >= cutoff }) == true }
             case .allUnread:
                 pool = pool.filter { !readArticleIDs.contains($0.id) }
             case .starred:
@@ -991,6 +1487,11 @@ final class RSSReaderModel: ObservableObject {
             }
         }
         return pool
+    }
+
+    private func publishedDate(for item: RSSItem) -> Date? {
+        item.publishedDate
+            ?? articles.first { $0.articleID == item.id || $0.uniqueID == item.id }?.datePublished
     }
 
     /// Row projection of `filteredItems` for the timeline view to
@@ -1011,7 +1512,8 @@ final class RSSReaderModel: ObservableObject {
     }
 
     private func updateSelectedItem() {
-        let item = selectedID.flatMap { selectedID in items.first(where: { $0.id == selectedID }) }
+        let pool = selectedSmartFeed == nil ? items : smartFeedBaseItems
+        let item = selectedID.flatMap { selectedID in pool.first(where: { $0.id == selectedID }) }
         if selectedItem != item {
             selectedItem = item
         }
@@ -1037,10 +1539,11 @@ final class RSSReaderModel: ObservableObject {
             nextStatusText = "Error: \(error)"
         } else if let smart = selectedSmartFeed {
             // Smart-feed view: count vs total items currently
-            // loaded. Search narrowing folds into the same count.
+            // available across cached feeds. Search narrowing folds
+            // into the same count.
             let matching = filteredItems.count
             let suffix = searchActive ? " (search)" : ""
-            nextStatusText = "\(smart.displayName): \(matching) of \(items.count)\(suffix)"
+            nextStatusText = "\(smart.displayName): \(matching) of \(smartFeedBaseItems.count)\(suffix)"
         } else if searchActive {
             let matching = filteredItems.count
             nextStatusText = "\(matching) matching · \(items.count) items"
@@ -1092,40 +1595,76 @@ final class RSSReaderModel: ObservableObject {
         }
     }
 
+    /// Builds a fixture publication `Date` (all fixtures are 2026) so the
+    /// offline demo timeline exercises the same relative-date rendering path
+    /// (`RSSArticleRow.timelineDateText` → `RelativeTime`) as live feeds.
+    private static func fixtureDate(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int) -> Date {
+        // Fully qualify Foundation's types: on Linux, QuillUI re-exports
+        // SwiftOpenUI, which defines its own `DateComponents`/`Calendar` that
+        // would otherwise shadow Foundation's here.
+        var c = Foundation.DateComponents()
+        c.year = 2026; c.month = month; c.day = day; c.hour = hour; c.minute = minute
+        return Foundation.Calendar(identifier: .gregorian).date(from: c) ?? Date(timeIntervalSince1970: 0)
+    }
+
     private static let profileFixtureItems: [RSSItem] = [
         RSSItem(
             id: "1",
-            title: "Profile fixture article 1",
+            title: "Painting the Natural World Before Photography",
             link: "https://example.test/1",
-            pubDate: "2026-01-01",
-            descriptionHTML: "<p>Body of the first fixture article.</p>"
+            pubDate: "Feb 2, 2026 at 6:58 AM",
+            publishedDate: RSSReaderModel.fixtureDate(2, 2, 6, 58),
+            descriptionHTML: """
+            <p>Decades before the advent of photography, when European scientists and \
+            explorers were undertaking grand expeditions, painters documented the natural \
+            world in extraordinary detail.</p>\
+            <p>Their illustrations — of birds, plants, and animals encountered for the first \
+            time — became the visual record that early naturalists relied on to share \
+            discoveries across a continent and, eventually, the world.</p>\
+            <p>This fixture article exercises the reader's multi-paragraph rendering and \
+            comfortable reading typography in the detail pane, standing in for a live feed \
+            when the network is disabled.</p>
+            """,
+            author: "Kate Mothes"
         ),
         RSSItem(
             id: "2",
-            title: "Profile fixture article 2",
+            title: "A Quiet Update to the Swift Concurrency Model",
             link: "https://example.test/2",
-            pubDate: "2026-01-02",
-            descriptionHTML: "<p>Body of the second fixture article.</p>"
+            pubDate: "Feb 1, 2026 at 9:12 AM",
+            publishedDate: RSSReaderModel.fixtureDate(2, 1, 9, 12),
+            descriptionHTML: """
+            <p>The latest toolchain refines how isolated conformances interact with \
+            main-actor views, smoothing a rough edge that Linux UI code hit often.</p>\
+            <p>Most existing code keeps compiling unchanged; the new diagnostics mainly \
+            surface places where a nonisolated witness was quietly doing actor-hopping.</p>
+            """,
+            author: "Becca Royal-Gordon"
         ),
         RSSItem(
             id: "3",
             title: "Swift.org toolchain update",
             link: "https://example.test/3",
-            pubDate: "2026-01-03",
-            descriptionHTML: "<p>Compiler and package manager notes for Linux app smoke runs.</p>"
+            pubDate: "Jan 30, 2026 at 4:05 PM",
+            publishedDate: RSSReaderModel.fixtureDate(1, 30, 16, 5),
+            descriptionHTML: "<p>Compiler and package manager notes for Linux app smoke runs.</p>",
+            author: "The Swift Team"
         ),
         RSSItem(
             id: "4",
             title: "Point-Free dependency release",
             link: "https://example.test/4",
-            pubDate: "2026-01-04",
-            descriptionHTML: "<p>Dependency injection notes and performance guardrails.</p>"
+            pubDate: "Jan 29, 2026 at 11:20 AM",
+            publishedDate: RSSReaderModel.fixtureDate(1, 29, 11, 20),
+            descriptionHTML: "<p>Dependency injection notes and performance guardrails.</p>",
+            author: "Brandon Williams"
         ),
         RSSItem(
             id: "5",
             title: "Linux backend smoke notes",
             link: "https://example.test/5",
-            pubDate: "2026-01-05",
+            pubDate: "Jan 28, 2026 at 8:00 AM",
+            publishedDate: RSSReaderModel.fixtureDate(1, 28, 8, 0),
             descriptionHTML: "<p>Fixture article used to keep GTK and Qt row selection checks deterministic.</p>"
         ),
     ]
@@ -1203,7 +1742,7 @@ struct RSSFeedParser {
             default: return lhs.uniqueID < rhs.uniqueID
             }
         }
-        let rssItems = sortedItems.map(adaptParsedItem(_:))
+        let rssItems = sortedItems.map { adaptParsedItem($0, feedID: url) }
         return Result(title: parsed.title, items: rssItems)
     }
 
@@ -1212,26 +1751,41 @@ struct RSSFeedParser {
     /// → summary → nil. Title falls back to "Untitled" so the
     /// timeline always renders something. pubDate gets ISO 8601
     /// formatted when the upstream DateParser produced a Date.
-    static func adaptParsedItem(_ item: ParsedItem) -> RSSItem {
+    static func adaptParsedItem(_ item: ParsedItem, feedID: String? = nil) -> RSSItem {
         let title = (item.title?.isEmpty == false) ? item.title! : "Untitled"
         let body = item.contentHTML ?? item.contentText ?? item.summary
+        // Byline: first non-empty author name (sorted for a stable
+        // pick across repeated parses). Most feeds carry one author.
+        let author = item.authors?
+            .compactMap(\.name)
+            .filter { !$0.isEmpty }
+            .sorted()
+            .first
+        let id = feedID.map { Article.calculatedArticleID(feedID: $0, uniqueID: item.uniqueID) }
+            ?? item.uniqueID
         return RSSItem(
-            id: item.uniqueID,
+            id: id,
             title: title,
             link: item.url,
             pubDate: formatPubDate(item.datePublished),
-            descriptionHTML: body
+            publishedDate: item.datePublished,
+            descriptionHTML: body,
+            author: author
         )
     }
 
+    /// Friendly display date for the header + timeline, e.g.
+    /// "Feb 2, 2026 at 6:58 AM". `publishedSummary` is display-only
+    /// (sorting uses the real `Date`), so a human format is safe.
     static func formatPubDate(_ date: Date?) -> String? {
         guard let date else { return nil }
-        return Self.iso8601Formatter.string(from: date)
+        return Self.displayDateFormatter.string(from: date)
     }
 
-    private static let iso8601Formatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
+    private static let displayDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d, yyyy 'at' h:mm a"
         return f
     }()
 
@@ -1280,15 +1834,16 @@ struct RSSFeedParser {
         }
         let now = Date()
         return sorted.map { parsed in
+            let articleID = Article.calculatedArticleID(feedID: feedID, uniqueID: parsed.uniqueID)
             let status = ArticleStatus(
-                articleID: parsed.uniqueID,
+                articleID: articleID,
                 read: false,
                 starred: false,
                 dateArrived: now
             )
             return Article(
                 accountID: accountID,
-                articleID: nil,  // upstream synthesizes via md5
+                articleID: articleID,
                 feedID: feedID,
                 uniqueID: parsed.uniqueID,
                 title: parsed.title,
@@ -1305,15 +1860,5 @@ struct RSSFeedParser {
                 status: status
             )
         }
-    }
-}
-
-private extension String {
-    func stripBasicHTML() -> String {
-        let withoutTags = self.replacingOccurrences(
-            of: "<[^>]+>", with: "", options: .regularExpression
-        )
-        return HTMLEntities.decode(withoutTags)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

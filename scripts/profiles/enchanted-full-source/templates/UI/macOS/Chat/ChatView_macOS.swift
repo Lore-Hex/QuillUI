@@ -1,8 +1,3 @@
-//
-//  Chat.swift
-//  Enchanted
-//
-
 #if os(macOS) || os(Linux) || os(visionOS)
 import SwiftUI
 import QuillUI
@@ -27,103 +22,66 @@ struct ChatView: View {
     var userInitials: String
     var copyChat: (_ json: Bool) -> Void
 
-    @State private var message = ""
-    @State private var editMessage: MessageSD?
-    @FocusState private var isFocusedInput: Bool
-
-    private var modelMenuActions: [QuillMenuAction] {
-        if modelsList.isEmpty {
-            return [
-                QuillMenuAction(title: "No models available", isDisabled: true) {}
-            ]
-        }
-
-        return modelsList.map { model in
-            let title = model.prettyVersion.isEmpty ? model.prettyName : "\(model.prettyName) \(model.prettyVersion)"
-            let icon = selectedModel?.name == model.name ? "checkmark" : nil
-            return QuillMenuAction(id: model.name, title: title, systemImage: icon) {
-                onSelectModel(model)
-            }
-        }
-    }
-
-    private var optionsMenuActions: [QuillMenuAction] {
-        [
-            QuillMenuAction(title: "Copy Chat", systemImage: "doc.on.doc") {
-                copyChat(false)
-            },
-            QuillMenuAction(title: "Copy Chat as JSON", systemImage: "curlybraces") {
-                copyChat(true)
-            }
-        ]
-    }
-
     var body: some View {
-        QuillDesktopSplitLayout(title: "Enchanted", sidebarWidth: 320) {
-            SidebarView(
-                selectedConversation: selectedConversation,
-                conversations: conversations,
-                onConversationTap: onConversationTap,
-                onConversationDelete: onConversationDelete,
-                onDeleteDailyConversations: onDeleteDailyConversations,
-                onNewConversationTap: onNewConversationTap
+        QuillModelConversationChatScaffold(
+            title: "Enchanted",
+            conversations: conversations,
+            selectedConversationID: selectedConversation?.id.uuidString,
+            models: modelsList,
+            selectedModelID: selectedModel?.name,
+            promptSource: SamplePrompts.samples,
+            reachable: reachable,
+            settingsFocusedValue: \.showSettings,
+            onNewConversation: onNewConversationTap,
+            editContent: \.content,
+            conversationID: { $0.id.uuidString },
+            conversationTitle: \.name,
+            conversationUpdatedAt: \.updatedAt,
+            conversationDateTitle: { $0.daysAgoString() },
+            onSettings: { Task { Haptics.shared.mediumTap() } },
+            onSelectConversation: onConversationTap,
+            onDeleteConversation: onConversationDelete,
+            onDeleteDailyConversations: onDeleteDailyConversations,
+            modelID: \.name,
+            modelName: \.prettyName,
+            modelVersion: \.prettyVersion,
+            onSelectModel: { onSelectModel($0) },
+            copyChat: QuillChatCopy.rememberedVisibleMessageAction(
+                key: "enchanted-chat",
+                messages: messages,
+                role: \.role, content: \.content,
+                fallback: copyChat
+            ),
+            promptID: \.id,
+            promptTitle: \.prompt,
+            promptSystemImage: { $0.type.icon },
+            sendPrompt: QuillPrompt.selectedModelSender(
+                selectedModel: selectedModel,
+                onSend: onSendMessageTap
             )
-        } toolbar: {
-            QuillToolbarActionRow {
-                QuillToolbarMenuButton(
-                    systemImage: "chevron.down",
-                    menuWidth: 220,
-                    actions: modelMenuActions
-                )
-
-                QuillToolbarMenuButton(
-                    systemImage: "ellipsis",
-                    showsChevron: true,
-                    width: 42,
-                    menuWidth: 180,
-                    actions: optionsMenuActions
-                )
-
-                QuillToolbarIconButton(systemImage: "square.and.pencil", action: onNewConversationTap)
-            }
-        } content: {
-            VStack(alignment: .center, spacing: 0) {
-                if selectedConversation != nil {
-                    MessageListView(
-                        messages: messages,
-                        conversationState: conversationState,
-                        userInitials: userInitials,
-                        editMessage: $editMessage
-                    )
-                } else {
-                    EmptyConversaitonView(sendPrompt: { selectedMessage in
-                        if let selectedModel = selectedModel {
-                            onSendMessageTap(selectedMessage, selectedModel, nil, nil)
-                        }
-                    })
-                }
-
-                if !reachable {
-                    UnreachableAPIView()
-                }
-
-                InputFieldsView(
-                    message: $message,
-                    conversationState: conversationState,
-                    onStopGenerateTap: onStopGenerateTap,
-                    selectedModel: selectedModel,
-                    onSendMessageTap: onSendMessageTap,
-                    editMessage: $editMessage
-                )
-                .padding()
-                .frame(width: 800)
-            }
-        }
-        .onChange(of: editMessage, initial: false) { _, newMessage in
-            if let newMessage = newMessage {
-                message = newMessage.content
-                isFocusedInput = true
-            }
+        ) { editMessage in
+            MessageListView(
+                messages: messages,
+                conversationState: conversationState,
+                userInitials: userInitials,
+                editMessage: editMessage
+            )
+            .quillRememberVisibleMessages(key: "enchanted-chat", messages: messages, role: \.role, content: \.content)
+        } composer: { message, editMessage in
+            InputFieldsView(
+                message: message,
+                conversationState: conversationState,
+                onStopGenerateTap: onStopGenerateTap,
+                selectedModel: selectedModel,
+                onSendMessageTap: onSendMessageTap,
+                editMessage: editMessage
+            )
+        } settings: {
+            Settings()
+        } completions: {
+            CompletionsEditor()
+        } shortcuts: {
+            KeyboardShortcutsDemo()
         }
     }
 }

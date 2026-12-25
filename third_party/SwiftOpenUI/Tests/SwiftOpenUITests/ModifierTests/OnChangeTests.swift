@@ -18,12 +18,37 @@ final class OnChangeTests: XCTestCase {
         XCTAssertFalse(fired)
     }
 
+    func testInitialModifierStoresInitialBehavior() {
+        let view = Text("Hello").onChange(of: 1, initial: true) { _ in }
+        XCTAssertTrue(view.initial)
+    }
+
     // MARK: - Value tracking
 
     func testFirstRenderDoesNotFire() {
         var fired = false
         // First render — no previous value stored, should not fire
         onChangeCheckAndFire(value: "hello") { _ in fired = true }
+        XCTAssertFalse(fired)
+    }
+
+    func testInitialFirstRenderFires() {
+        var received: String?
+        onChangeCheckAndFire(value: "hello", initial: true) { received = $0 }
+        XCTAssertEqual(received, "hello")
+    }
+
+    func testInitialOnlyFiresOnceWhenValueStaysEqual() {
+        var fireCount = 0
+        onChangeCheckAndFire(value: "hello", initial: true) { _ in fireCount += 1 }
+        resetOnChangeTracking()
+        onChangeCheckAndFire(value: "hello", initial: true) { _ in fireCount += 1 }
+        XCTAssertEqual(fireCount, 1)
+    }
+
+    func testExplicitlyDisabledInitialBehaviorMatchesLegacyOverload() {
+        var fired = false
+        onChangeCheckAndFire(value: "hello", initial: false) { _ in fired = true }
         XCTAssertFalse(fired)
     }
 
@@ -45,6 +70,38 @@ final class OnChangeTests: XCTestCase {
         resetOnChangeTracking()
         onChangeCheckAndFire(value: 2) { received = $0 }
         XCTAssertEqual(received, 2)
+    }
+
+    func testFirstRenderInDifferentNamespaceDoesNotFire() {
+        var defaultFired = false
+        var pushedFired = false
+
+        onChangeCheckAndFire(namespace: "root", value: "home") { _ in
+            defaultFired = true
+        }
+        resetOnChangeTracking()
+        onChangeCheckAndFire(namespace: "navigation-detail", value: "trending") { _ in
+            pushedFired = true
+        }
+
+        XCTAssertFalse(defaultFired)
+        XCTAssertFalse(pushedFired)
+    }
+
+    func testNamespacesTrackPreviousValuesIndependently() {
+        var rootReceived: String?
+        var detailReceived: String?
+
+        onChangeCheckAndFire(namespace: "root", value: "home") { rootReceived = $0 }
+        resetOnChangeTracking()
+        onChangeCheckAndFire(namespace: "detail", value: "trending") { detailReceived = $0 }
+        resetOnChangeTracking()
+        onChangeCheckAndFire(namespace: "root", value: "local") { rootReceived = $0 }
+        resetOnChangeTracking()
+        onChangeCheckAndFire(namespace: "detail", value: "links") { detailReceived = $0 }
+
+        XCTAssertEqual(rootReceived, "local")
+        XCTAssertEqual(detailReceived, "links")
     }
 
     func testMultipleOnChangeTrackIndependently() {
@@ -91,6 +148,15 @@ final class OnChangeTests: XCTestCase {
         let view = Text("Hello").onChange(of: 1) { _, _ in }
         XCTAssertEqual(view.content.content, "Hello")
         XCTAssertEqual(view.value, 1)
+    }
+
+    func testOnChangeTwoArgInitialFirstRenderUsesCurrentValueForOldAndNew() {
+        var received: (Int, Int)?
+        onChangeCheckAndFireTwoArg(value: 10, initial: true) { old, new in
+            received = (old, new)
+        }
+        XCTAssertEqual(received?.0, 10)
+        XCTAssertEqual(received?.1, 10)
     }
 
     func testOnChangeTwoArgFiresWithOldAndNewValue() {

@@ -72,7 +72,171 @@ struct QuillNetNewsWireCoreTests {
         #expect(item.plainTextBody == "&lt;script&gt;")
     }
 
+    @Test("RSSArticleRow(item:) derives a snippet from the body")
+    func rssArticleRowDerivesSnippet() {
+        let item = RSSItem(
+            id: "1", title: "T", link: nil, pubDate: nil,
+            descriptionHTML: "<p>First paragraph.</p><p>Second paragraph.</p>"
+        )
+        let row = RSSArticleRow(item: item)
+        // plainTextBody strips tags (no inter-paragraph space), so
+        // the snippet is the concatenated visible text.
+        #expect(row.snippet.contains("First paragraph."))
+    }
+
+    @Test("RSSArticleRow.timelineDateText is relative when dated, absolute fallback otherwise")
+    func rssArticleRowTimelineDate() {
+        // A real publication date → compact relative/short date via
+        // RelativeTime, NOT the absolute publishedSummary string.
+        let dated = RSSArticleRow(
+            id: "1", title: "T", publishedSummary: "Feb 2, 2026 at 6:58 AM",
+            publishedDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        #expect(dated.publishedDate != nil)
+        #expect(dated.timelineDateText != "Feb 2, 2026 at 6:58 AM")
+        // No date (string-only fixture) → falls back to the absolute summary.
+        let undated = RSSArticleRow(id: "2", title: "T", publishedSummary: "Feb 2, 2026 at 6:58 AM")
+        #expect(undated.publishedDate == nil)
+        #expect(undated.timelineDateText == "Feb 2, 2026 at 6:58 AM")
+    }
+
+    @Test("RSSArticleRow(item:) threads publishedDate from the item")
+    func rssArticleRowThreadsPublishedDate() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let item = RSSItem(
+            id: "1", title: "T", link: nil, pubDate: "x",
+            publishedDate: date, descriptionHTML: "<p>body</p>"
+        )
+        #expect(RSSArticleRow(item: item).publishedDate == date)
+    }
+
     // MARK: - Reader model derived state
+
+    @MainActor
+    @Test("markAllRead marks every timeline article read")
+    func markAllReadMarksTimeline() {
+        let model = RSSReaderModel()
+        model.seedProfileFixtures()
+        // Seeded selection auto-reads item 1; items 2–5 remain unread.
+        #expect(model.hasUnreadInTimeline)
+        model.markAllRead()
+        #expect(!model.hasUnreadInTimeline)
+        #expect(model.filteredRows.allSatisfy { model.isRead(id: $0.id) })
+    }
+
+    @MainActor
+    @Test("canSelectNext/Previous reflect the selection's timeline position")
+    func articleNavGuards() {
+        let model = RSSReaderModel()
+        model.seedProfileFixtures()
+        // Seeded selection is the first item → no previous, has next.
+        #expect(model.selectedID == "1")
+        #expect(!model.canSelectPrevious)
+        #expect(model.canSelectNext)
+        // Step to the last item → has previous, no next.
+        model.selectNextItem(); model.selectNextItem()
+        model.selectNextItem(); model.selectNextItem()
+        #expect(model.selectedID == "5")
+        #expect(model.canSelectPrevious)
+        #expect(!model.canSelectNext)
+    }
+
+    @MainActor
+    @Test("read/starred state persists through the model across instances")
+    func modelPersistsReadState() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nnw-model-\(UUID().uuidString).sqlite")
+        // First model writes via its store, then goes away.
+        do {
+            let m1 = RSSReaderModel()
+            m1.enablePersistence(store: try RSSReadStateStore(url: url))
+            m1.markRead(id: "x")
+            m1.toggleStarred(id: "y")
+        }
+        // A fresh model on the same store loads the persisted state.
+        let m2 = RSSReaderModel()
+        m2.enablePersistence(store: try RSSReadStateStore(url: url))
+        #expect(m2.isRead(id: "x"))
+        #expect(m2.isStarred(id: "y"))
+        #expect(!m2.isRead(id: "y"))
+    }
+
+    @MainActor
+    @Test("subscribed feed list persists (incl. OPML imports) across instances")
+    func modelPersistsFeedList() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nnw-feeds-\(UUID().uuidString).sqlite")
+        let seedCount = RSSReaderModel().subscribedFeeds.count
+        do {
+            let m1 = RSSReaderModel()
+            // First run persists the seed list, then an OPML import adds one.
+            m1.enableFeedPersistence(store: try RSSFeedListStore(url: url))
+            _ = m1.importOPML(xml: """
+            <opml><body><outline text="Added Feed" xmlUrl="https://added.test/feed"/></body></opml>
+            """)
+        }
+        // A fresh model on the same store loads the seed + the imported feed.
+        let m2 = RSSReaderModel()
+        m2.enableFeedPersistence(store: try RSSFeedListStore(url: url))
+        #expect(m2.subscribedFeeds.contains { $0.url == "https://added.test/feed" })
+        #expect(m2.subscribedFeeds.count == seedCount + 1)
+    }
+
+    @MainActor
+    @Test("article cache restores the selected feed and inactive feed unread badges")
+    func modelRestoresArticleCacheAndInactiveBadges() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nnw-article-cache-\(UUID().uuidString).sqlite")
+        let store = try RSSArticleCacheStore(url: url)
+        try store.replaceAll(feedID: "feed-a", items: [
+            RSSItem(id: "a1", title: "A1", link: nil, pubDate: nil, descriptionHTML: "<p>A one</p>"),
+            RSSItem(id: "a2", title: "A2", link: nil, pubDate: nil, descriptionHTML: "<p>A two</p>")
+        ])
+        try store.replaceAll(feedID: "feed-b", items: [
+            RSSItem(id: "b1", title: "B1", link: nil, pubDate: nil, descriptionHTML: "<p>B one</p>"),
+            RSSItem(id: "b2", title: "B2", link: nil, pubDate: nil, descriptionHTML: "<p>B two</p>")
+        ])
+
+        let model = RSSReaderModel(subscribedFeeds: [
+            Feed(id: "feed-a", title: "A", url: "not a url"),
+            Feed(id: "feed-b", title: "B", url: "not a url")
+        ])
+        model.enableArticlePersistence(store: try RSSArticleCacheStore(url: url))
+
+        #expect(model.items.map(\.id) == ["a1", "a2"])
+        #expect(model.selectedID == "a1")
+        #expect(model.isRead(id: "a1"))
+        #expect(model.unreadCount(forFeed: "feed-a") == 1)
+        #expect(model.unreadCount(forFeed: "feed-b") == 2)
+        #expect(model.count(for: .allUnread) == 3)
+    }
+
+    @MainActor
+    @Test("cached smart feeds can select and render articles from inactive feeds")
+    func smartFeedsUseCachedInactiveFeeds() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nnw-smart-cache-\(UUID().uuidString).sqlite")
+        let store = try RSSArticleCacheStore(url: url)
+        try store.replaceAll(feedID: "feed-a", items: [
+            RSSItem(id: "a1", title: "A1", link: nil, pubDate: nil, descriptionHTML: "<p>A one</p>")
+        ])
+        try store.replaceAll(feedID: "feed-b", items: [
+            RSSItem(id: "b1", title: "B1", link: nil, pubDate: nil, descriptionHTML: "<p>B one</p>")
+        ])
+
+        let model = RSSReaderModel(subscribedFeeds: [
+            Feed(id: "feed-a", title: "A", url: "not a url"),
+            Feed(id: "feed-b", title: "B", url: "not a url")
+        ])
+        model.enableArticlePersistence(store: try RSSArticleCacheStore(url: url))
+        model.toggleStarred(id: "b1")
+        model.selectSmartFeed(.starred)
+
+        #expect(model.filteredRows.map(\.id) == ["b1"])
+        model.selectItem(id: "b1")
+        #expect(model.selectedDetail?.title == "B1")
+        #expect(model.statusText == "Starred: 1 of 2")
+    }
 
     @MainActor
     @Test("RSSReaderModel keeps selected item + status text cached")
@@ -87,7 +251,11 @@ struct QuillNetNewsWireCoreTests {
         #expect(model.rows.map(\.id) == ["1", "2", "3", "4", "5"])
         #expect(model.selectedItem?.id == "1")
         #expect(model.selectedDetail?.id == "1")
-        #expect(model.selectedDetail?.plainTextBody == "Body of the first fixture article.")
+        // Fixture 1 is now a multi-paragraph article so the detail
+        // pane exercises NetNewsWire-style paragraph rendering.
+        #expect(model.selectedDetail?.bodyParagraphs.count == 3)
+        #expect(model.selectedDetail?.bodyParagraphs.first?.hasPrefix("Decades before the advent of photography") == true)
+        #expect(model.selectedDetail?.author == "Kate Mothes")
 
         model.selectedID = "2"
         #expect(model.selectedItem?.id == "2")
@@ -290,7 +458,7 @@ struct QuillNetNewsWireCoreTests {
 
     // MARK: - Upstream FeedParser adapter (parseUpstream)
 
-    @Test("parseUpstream parses RSS 2.0 via upstream FeedParser, falls back Untitled and ISO-8601 pubDate")
+    @Test("parseUpstream parses RSS 2.0 via upstream FeedParser, falls back Untitled and friendly pubDate")
     func parseUpstreamRSS2() {
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -320,10 +488,12 @@ struct QuillNetNewsWireCoreTests {
         let titles = result.items.map(\.title)
         #expect(titles.contains("Has Title"))
         #expect(titles.contains("Untitled"))
-        // pubDate is ISO-8601 normalized (legacy parser preserved
-        // the raw header — the adapter intentionally normalizes).
+        // pubDate is normalized to a friendly display string
+        // ("MMM d, yyyy 'at' h:mm a") so the detail header + timeline
+        // read like NetNewsWire. Asserted timezone-robustly: the
+        // year + the "at" literal are present regardless of locale TZ.
         let pubs = result.items.compactMap(\.pubDate)
-        #expect(pubs.allSatisfy { $0.contains("T") && $0.hasSuffix("Z") })
+        #expect(pubs.allSatisfy { $0.contains("2024") && $0.contains(" at ") })
     }
 
     @Test("parseUpstream sorts items newest-first with uniqueID tiebreaker")
@@ -700,10 +870,11 @@ struct QuillNetNewsWireCoreTests {
     func searchMatchesTitleCaseInsensitive() {
         let model = RSSReaderModel()
         model.seedProfileFixtures()
-        model.searchQuery = "SWIFT"
+        model.searchQuery = "POINT-FREE"
         let ids = model.filteredRows.map(\.id)
-        // Fixture "3" is the Swift.org toolchain article.
-        #expect(ids == ["3"])
+        // Fixture "4" is the only "Point-Free…" title; uppercase
+        // query exercises case-insensitive title matching.
+        #expect(ids == ["4"])
     }
 
     @MainActor
@@ -711,9 +882,10 @@ struct QuillNetNewsWireCoreTests {
     func searchMatchesBody() {
         let model = RSSReaderModel()
         model.seedProfileFixtures()
-        model.searchQuery = "second"
-        // Fixture "2" body: 'Body of the second fixture article.'
-        #expect(model.filteredRows.map(\.id) == ["2"])
+        model.searchQuery = "expeditions"
+        // "expeditions" appears only in fixture "1"'s body, not in
+        // any title — proves the filter searches body text too.
+        #expect(model.filteredRows.map(\.id) == ["1"])
     }
 
     @MainActor
@@ -742,7 +914,7 @@ struct QuillNetNewsWireCoreTests {
     func searchStatusTextShowsMatching() {
         let model = RSSReaderModel()
         model.seedProfileFixtures()
-        model.searchQuery = "Profile"  // matches title prefix of fixtures 1 and 2
+        model.searchQuery = "Swift"  // matches titles of fixtures 2 and 3
         let matching = model.filteredRows.count
         #expect(matching >= 1)
         #expect(model.statusText == "\(matching) matching · \(model.items.count) items")
@@ -1032,8 +1204,8 @@ struct QuillNetNewsWireCoreTests {
     }
 
     @MainActor
-    @Test("unreadCount(forFeed:) reports only for the active feed")
-    func badgePerFeedUnreadActiveOnly() {
+    @Test("unreadCount(forFeed:) reports the selected feed without a cache")
+    func badgePerFeedUnreadSelectedWithoutCache() {
         let model = RSSReaderModel(subscribedFeeds: [
             Feed(title: "Active", url: "https://active.test/feed"),
             Feed(title: "Other", url: "https://other.test/feed"),

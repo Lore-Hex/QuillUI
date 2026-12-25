@@ -21,43 +21,27 @@ import FoundationNetworking
 
 /// Mastodon status fields like `content`, `account.displayName`,
 /// and emoji-shortcode strings arrive HTML-formatted. Upstream
-/// `Models.HTMLString` decodes them lazily; this stub strips
-/// tags + decodes a small set of HTML entities so the
-/// placeholder timeline shows readable text.
+/// `Models.HTMLString` decodes them lazily; here `asRawText` is
+/// derived with the shared `QuillFoundation.HTMLText` stripper so
+/// the placeholder timeline shows readable text.
 public struct HTMLString: Codable, Hashable, Sendable {
     public let htmlValue: String
     public let asRawText: String
 
     public init(stringLiteral: String) {
         self.htmlValue = stringLiteral
-        self.asRawText = Self.makeRawText(from: stringLiteral)
+        self.asRawText = HTMLText.plainText(fromHTML: stringLiteral)
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         self.htmlValue = try container.decode(String.self)
-        self.asRawText = Self.makeRawText(from: htmlValue)
+        self.asRawText = HTMLText.plainText(fromHTML: htmlValue)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         try container.encode(htmlValue)
-    }
-
-    private static func makeRawText(from htmlValue: String) -> String {
-        var output = ""
-        output.reserveCapacity(htmlValue.count)
-        var insideTag = false
-        for character in htmlValue {
-            if character == "<" {
-                insideTag = true
-            } else if character == ">" {
-                insideTag = false
-            } else if !insideTag {
-                output.append(character)
-            }
-        }
-        return HTMLEntities.decode(output)
     }
 }
 
@@ -126,18 +110,27 @@ public struct Status: Codable, Identifiable, Hashable, Sendable {
     public let account: Account
     public let content: HTMLString
     public let createdAt: String
+    public let repliesCount: Int
+    public let reblogsCount: Int
+    public let favouritesCount: Int
     public let contentText: String
 
     public init(
         id: String,
         account: Account,
         content: HTMLString,
-        createdAt: String = ""
+        createdAt: String = "",
+        repliesCount: Int = 0,
+        reblogsCount: Int = 0,
+        favouritesCount: Int = 0
     ) {
         self.id = id
         self.account = account
         self.content = content
         self.createdAt = createdAt
+        self.repliesCount = repliesCount
+        self.reblogsCount = reblogsCount
+        self.favouritesCount = favouritesCount
         self.contentText = content.asRawText
     }
 
@@ -146,6 +139,9 @@ public struct Status: Codable, Identifiable, Hashable, Sendable {
         case account
         case content
         case createdAt
+        case repliesCount
+        case reblogsCount
+        case favouritesCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -154,7 +150,21 @@ public struct Status: Codable, Identifiable, Hashable, Sendable {
         let account = try container.decode(Account.self, forKey: .account)
         let content = try container.decode(HTMLString.self, forKey: .content)
         let createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        self.init(id: id, account: account, content: content, createdAt: createdAt)
+        // Mastodon ships `replies_count` / `reblogs_count` /
+        // `favourites_count`; convertFromSnakeCase maps them onto
+        // these keys. Older fixtures omit them, so default to 0.
+        let repliesCount = try container.decodeIfPresent(Int.self, forKey: .repliesCount) ?? 0
+        let reblogsCount = try container.decodeIfPresent(Int.self, forKey: .reblogsCount) ?? 0
+        let favouritesCount = try container.decodeIfPresent(Int.self, forKey: .favouritesCount) ?? 0
+        self.init(
+            id: id,
+            account: account,
+            content: content,
+            createdAt: createdAt,
+            repliesCount: repliesCount,
+            reblogsCount: reblogsCount,
+            favouritesCount: favouritesCount
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -163,6 +173,9 @@ public struct Status: Codable, Identifiable, Hashable, Sendable {
         try container.encode(account, forKey: .account)
         try container.encode(content, forKey: .content)
         try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(repliesCount, forKey: .repliesCount)
+        try container.encode(reblogsCount, forKey: .reblogsCount)
+        try container.encode(favouritesCount, forKey: .favouritesCount)
     }
 }
 

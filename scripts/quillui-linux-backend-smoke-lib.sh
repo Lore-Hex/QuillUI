@@ -84,15 +84,150 @@ quillui_backend_reference_window_defaults() {
 quillui_find_visible_window_by_name() {
   local display_id="$1"
   local name="$2"
+  local candidate width height key value area best_window="" best_area=-1
 
-  DISPLAY="$display_id" xdotool search --onlyvisible --name "$name" 2>/dev/null | head -n 1 || true
+  while read -r candidate; do
+    [[ -n "$candidate" ]] || continue
+    width=0
+    height=0
+    while IFS='=' read -r key value; do
+      case "$key" in
+        WIDTH) width="$value" ;;
+        HEIGHT) height="$value" ;;
+      esac
+    done < <(DISPLAY="$display_id" xdotool getwindowgeometry --shell "$candidate" 2>/dev/null)
+    area=$((width * height))
+    if (( area > best_area )); then
+      best_area="$area"
+      best_window="$candidate"
+    fi
+  done < <(DISPLAY="$display_id" xdotool search --onlyvisible --name "$name" 2>/dev/null)
+  printf '%s\n' "$best_window"
 }
 
 quillui_find_visible_window_for_pid() {
   local display_id="$1"
   local pid="$2"
+  local candidate width height key value area best_window="" best_area=-1
 
-  DISPLAY="$display_id" xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -n 1 || true
+  while read -r candidate; do
+    [[ -n "$candidate" ]] || continue
+    width=0
+    height=0
+    while IFS='=' read -r key value; do
+      case "$key" in
+        WIDTH) width="$value" ;;
+        HEIGHT) height="$value" ;;
+      esac
+    done < <(DISPLAY="$display_id" xdotool getwindowgeometry --shell "$candidate" 2>/dev/null)
+    area=$((width * height))
+    if (( area > best_area )); then
+      best_area="$area"
+      best_window="$candidate"
+    fi
+  done < <(DISPLAY="$display_id" xdotool search --onlyvisible --pid "$pid" 2>/dev/null)
+  printf '%s\n' "$best_window"
+}
+
+# Poll until the app's main window is visible AND plausibly window-sized.
+#
+# The one-shot `find_visible_window_for_pid` raced slow app startup on loaded
+# CI runners: if the window had not mapped yet when the single lookup ran, the
+# caller silently fell back to screen-sized geometry and clicked coordinates
+# derived from the WRONG surface (e.g. x = screen_width - 84 on a 1180px screen
+# while the app is 640px wide) — the interaction was lost while the later
+# screenshot still captured a healthy-looking app. This is what broke the
+# `Backend launch target interaction smokes` step on main after app startup
+# got marginally slower (GTK QuillPaint chrome hooks), while remaining
+# unreproducible on fast local machines.
+#
+# The minimum-dimension gate also skips GTK's 1x1 offscreen IM/popup surfaces
+# that `--onlyvisible` can report for the same pid.
+quillui_wait_for_app_window_for_pid() {
+  local display_id="$1"
+  local pid="$2"
+  local timeout_seconds="${3:-20}"
+  local min_dimension="${4:-120}"
+  local deadline=$((SECONDS + timeout_seconds))
+  local candidate width height key value
+
+  while true; do
+    while read -r candidate; do
+      [[ -n "$candidate" ]] || continue
+      width=0
+      height=0
+      while IFS='=' read -r key value; do
+        case "$key" in
+          WIDTH) width="$value" ;;
+          HEIGHT) height="$value" ;;
+        esac
+      done < <(DISPLAY="$display_id" xdotool getwindowgeometry --shell "$candidate" 2>/dev/null)
+      if (( width >= min_dimension && height >= min_dimension )); then
+        echo "$candidate"
+        return 0
+      fi
+    done < <(DISPLAY="$display_id" xdotool search --onlyvisible --pid "$pid" 2>/dev/null)
+    if (( SECONDS >= deadline )); then
+      return 1
+    fi
+    sleep 0.5
+  done
+}
+
+# True when a candidate window is a sensible capture target: non-empty, not
+# the main window itself, and plausibly window-sized (>=120px each way).
+# The size gate skips GTK's 1x1 offscreen IM/popup surfaces, which
+# `getactivewindow` can report once sheet inputs auto-focus an entry.
+quillui_window_is_plausible_capture_target() {
+  local display_id="$1"
+  local candidate="$2"
+  local main_window="$3"
+  local min_dimension="${4:-120}"
+  local width=0 height=0 key value
+
+  [[ -n "$candidate" && "$candidate" != "$main_window" ]] || return 1
+  while IFS='=' read -r key value; do
+    case "$key" in
+      WIDTH) width="$value" ;;
+      HEIGHT) height="$value" ;;
+    esac
+  done < <(DISPLAY="$display_id" xdotool getwindowgeometry --shell "$candidate" 2>/dev/null)
+  (( width >= min_dimension && height >= min_dimension ))
+}
+
+# Poll until a window's geometry differs from the given pre-interaction size
+# (or the timeout elapses — return 1, caller proceeds and the verifier's
+# diagnostics make the stale state visible). GTK sheets present INSIDE the
+# main window by resizing it (QUILLUI_GTK_SHEET_PRESENTATION=window), so a
+# fixed post-click sleep raced the presentation on loaded CI runners: the
+# capture photographed the pre-sheet window ("Interaction sheet width is
+# unexpected: 640px") while fast local machines always won the race.
+quillui_wait_for_window_geometry_change() {
+  local display_id="$1"
+  local window="$2"
+  local old_width="$3"
+  local old_height="$4"
+  local timeout_seconds="${5:-20}"
+  local deadline=$((SECONDS + timeout_seconds))
+  local width height key value
+
+  while true; do
+    width=""
+    height=""
+    while IFS='=' read -r key value; do
+      case "$key" in
+        WIDTH) width="$value" ;;
+        HEIGHT) height="$value" ;;
+      esac
+    done < <(DISPLAY="$display_id" xdotool getwindowgeometry --shell "$window" 2>/dev/null)
+    if [[ -n "$width" && -n "$height" ]] && (( width != old_width || height != old_height )); then
+      return 0
+    fi
+    if (( SECONDS >= deadline )); then
+      return 1
+    fi
+    sleep 0.25
+  done
 }
 
 quillui_find_visible_window_for_pid_except() {
@@ -196,7 +331,7 @@ quillui_backend_interaction_verify_product() {
   local product="$1"
   local interaction_mode="$2"
   local output_var="$3"
-  local verify_product="$product"
+  local resolved_verify_product="$product"
   local app_verify_product=""
   local list_selection_verify_product=""
   local selected_backend=""
@@ -204,30 +339,30 @@ quillui_backend_interaction_verify_product() {
   selected_backend="$(quillui_require_requested_backend_for_product "$product" 2>/dev/null || true)"
 
   if app_verify_product="$(quillui_backend_app_interaction_verify_product_for_product "$product" "$selected_backend" "$interaction_mode")"; then
-    verify_product="$app_verify_product"
+    resolved_verify_product="$app_verify_product"
   elif [[ "$interaction_mode" == "list-selection" ]] && list_selection_verify_product="$(quillui_backend_list_selection_verify_product "$product" "$selected_backend")"; then
-    verify_product="$list_selection_verify_product"
+    resolved_verify_product="$list_selection_verify_product"
   elif quillui_is_backend_smoke_product "$product"; then
-    verify_product="$(quillui_backend_smoke_interaction_verify_product "$product" "$interaction_mode")" || return $?
+    resolved_verify_product="$(quillui_backend_smoke_interaction_verify_product "$product" "$interaction_mode")" || return $?
   fi
 
   if [[ -n "${QUILLUI_BACKEND_VERIFY_PRODUCT:-}" ]]; then
-    verify_product="$QUILLUI_BACKEND_VERIFY_PRODUCT"
+    resolved_verify_product="$QUILLUI_BACKEND_VERIFY_PRODUCT"
   fi
 
-  quillui_assign_output "$output_var" "$verify_product"
+  quillui_assign_output "$output_var" "$resolved_verify_product"
 }
 
 quillui_assign_output() {
-  local output_var="$1"
-  local value="$2"
+  local __quillui_output_var="$1"
+  local __quillui_output_value="$2"
 
-  if [[ ! "$output_var" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
-    echo "Invalid output variable name: $output_var" >&2
+  if [[ ! "$__quillui_output_var" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+    echo "Invalid output variable name: $__quillui_output_var" >&2
     return 64
   fi
 
-  printf -v "$output_var" "%s" "$value"
+  printf -v "$__quillui_output_var" "%s" "$__quillui_output_value"
 }
 
 quillui_append_environment_assignment() {
@@ -315,6 +450,17 @@ quillui_start_xvfb() {
   local output_var="$4"
 
   quillui_assign_output "$output_var" "" || return $?
+  local display_number="${display_id#:}"
+  display_number="${display_number%%.*}"
+  local lock_path="/tmp/.X${display_number}-lock"
+  local socket_path="/tmp/.X11-unix/X${display_number}"
+  if [[ -f "$lock_path" ]]; then
+    local lock_pid=""
+    lock_pid="$(tr -d '[:space:]' < "$lock_path" 2>/dev/null || true)"
+    if [[ -z "$lock_pid" || ! "$lock_pid" =~ ^[0-9]+$ || ! -d "/proc/$lock_pid" ]]; then
+      rm -f "$lock_path" "$socket_path"
+    fi
+  fi
   Xvfb "$display_id" -screen 0 "$screen_size" >"$log_path" 2>&1 &
   local pid=$!
   quillui_assign_output "$output_var" "$pid" || return $?
@@ -488,6 +634,127 @@ quillui_is_generated_enchanted_linux_product() {
   esac
 }
 
+quillui_generated_app_work_root() {
+  local product="$1"
+  local backend_facade="$2"
+  local workdir_env_names="$3"
+  local output_var="$4"
+  local default_work_root="$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build/$product"
+  local selected_work_root=""
+  local env_name
+
+  if [[ -n "$backend_facade" ]]; then
+    default_work_root="$default_work_root-$backend_facade"
+  fi
+
+  IFS=',' read -ra workdir_env_name_array <<< "$workdir_env_names"
+  for env_name in "${workdir_env_name_array[@]}"; do
+    [[ -n "$env_name" ]] || continue
+    if [[ ! "$env_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      echo "Invalid generated app workdir env name for $product: $env_name" >&2
+      return 65
+    fi
+    if [[ -n "${!env_name:-}" ]]; then
+      selected_work_root="${!env_name}"
+      break
+    fi
+  done
+
+  if [[ -z "$selected_work_root" ]]; then
+    selected_work_root="$default_work_root"
+  fi
+
+  quillui_assign_output "$output_var" "$selected_work_root"
+}
+
+quillui_find_cached_generated_app_executable() {
+  local product="$1"
+  local work_root="$2"
+  local artifact_path_file="$3"
+  local output_var="$4"
+  local cached_executable=""
+
+  if quillui_artifact_path_from_file "$artifact_path_file" cached_executable; then
+    quillui_assign_output "$output_var" "$cached_executable" || return $?
+    return
+  elif [[ -s "$artifact_path_file" ]]; then
+    exit 66
+  fi
+
+  local cache_search_roots=()
+  [[ -d "$work_root/.build-check" ]] \
+    && cache_search_roots+=("$work_root/.build-check")
+  [[ -d "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build/quillui-generated-app-build-cache" ]] \
+    && cache_search_roots+=("$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build/quillui-generated-app-build-cache")
+  if (( ${#cache_search_roots[@]} > 0 )); then
+    cached_executable="$(
+      find "${cache_search_roots[@]}" -path "*/debug/$product" -type f -perm -111 2>/dev/null | head -n 1 || true
+    )"
+  fi
+  if [[ -z "$cached_executable" ]]; then
+    echo "No cached executable found for $product; expected $artifact_path_file or a debug executable under generated app build caches" >&2
+    exit 66
+  fi
+  quillui_assign_output "$output_var" "$cached_executable" || return $?
+}
+
+quillui_resolve_generated_app_executable() {
+  local product="$1"
+  local output_var="$2"
+  local spec
+  local spec_product
+  local profile
+  local source_app
+  local source_subdir
+  local app_type
+  local entry_target
+  local workdir_env_names
+  local backend_facade
+  local work_root
+  local artifact_path_file
+  local field_separator=$'\037'
+  local split_spec
+
+  spec="$(quillui_backend_generated_app_build_spec_for_product "$product")" || return 1
+  split_spec="${spec//$'\t'/$field_separator}"
+  IFS="$field_separator" read -r spec_product profile source_app source_subdir app_type entry_target workdir_env_names <<< "$split_spec"
+
+  backend_facade="$(quillui_generated_app_backend_facade)" || return $?
+  quillui_generated_app_work_root "$product" "$backend_facade" "$workdir_env_names" work_root || return $?
+  artifact_path_file="${QUILLUI_BACKEND_APP_ARTIFACT_PATH_FILE:-$work_root/.quillui-artifact-path}"
+
+  if [[ "${QUILLUI_BACKEND_SKIP_BUILD:-0}" == "1" ]]; then
+    quillui_find_cached_generated_app_executable "$product" "$work_root" "$artifact_path_file" "$output_var"
+    return
+  fi
+
+  local build_args=(
+    --profile "$profile"
+    --source-app "$source_app"
+    --app-type "$app_type"
+    --product-name "$product"
+    --backend-facade "$backend_facade"
+    --workdir "$work_root"
+  )
+  if [[ -n "$source_subdir" ]]; then
+    build_args+=(--source-subdir "$source_subdir")
+  fi
+  if [[ -n "$entry_target" ]]; then
+    build_args+=(--entry-target "$entry_target")
+  fi
+
+  QUILLUI_APP_ARTIFACT_PATH_FILE="$artifact_path_file" \
+    "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/build-swiftui-linux-app.sh" \
+      "${build_args[@]}"
+
+  local generated_artifact_path
+  if ! quillui_artifact_path_from_file "$artifact_path_file" generated_artifact_path; then
+    echo "Generated app build did not write a usable artifact path for $product: $artifact_path_file" >&2
+    exit 66
+  fi
+  quillui_assign_output "$output_var" "$generated_artifact_path" || return $?
+}
+
 quillui_append_enchanted_profile_fixture_environment_if_needed() {
   local output_array="$1"
   local product="$2"
@@ -537,10 +804,6 @@ quillui_backend_generic_selection_environment_keys() {
   case "$1" in
     quill-codeedit)
       printf '%s\n' QUILLUI_CODEEDIT_SELECTED_FILE_INDEX_ON_START
-      ;;
-    quill-enchanted-upstream-slice)
-      printf '%s\n' QUILLUI_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START
-      printf '%s\n' QUILLUI_ENCHANTED_QT_SELECTED_CONVERSATION_INDEX_ON_START
       ;;
     quill-icecubes)
       printf '%s\n' QUILLUI_ICECUBES_SELECTED_TIMELINE_INDEX_ON_START
@@ -713,6 +976,23 @@ quillui_append_backend_selection_start_environment() {
   return 0
 }
 
+quillui_linux_backend_apt_get() {
+  local apt_options=(
+    -o Acquire::Retries="${QUILLUI_APT_RETRIES:-5}"
+    -o Acquire::http::Timeout="${QUILLUI_APT_HTTP_TIMEOUT:-30}"
+    -o Acquire::https::Timeout="${QUILLUI_APT_HTTPS_TIMEOUT:-30}"
+  )
+
+  if command -v sudo >/dev/null 2>&1; then
+    sudo apt-get "${apt_options[@]}" "$@"
+  elif [[ "$(id -u)" == "0" ]]; then
+    apt-get "${apt_options[@]}" "$@"
+  else
+    echo "sudo or root access is required to install Linux backend smoke packages" >&2
+    return 69
+  fi
+}
+
 quillui_install_linux_backend_smoke_packages() {
   if [[ "${QUILLUI_SKIP_APT:-0}" == "1" ]]; then
     return
@@ -720,14 +1000,23 @@ quillui_install_linux_backend_smoke_packages() {
 
   local packages=(
     clang
+    ffmpeg
+    fontconfig
+    fonts-noto-cjk
+    fonts-noto-color-emoji
+    fonts-noto-core
     git
     imagemagick
+    libc++-dev
+    libc++abi-dev
     libgdk-pixbuf-2.0-dev
     libgtk-4-dev
     libsqlite3-dev
+    openbox
     pkg-config
     qt6-base-dev
     x11-apps
+    xclip
     xdotool
     xvfb
   )
@@ -740,9 +1029,28 @@ quillui_install_linux_backend_smoke_packages() {
   done
 
   if (( ${#missing[@]} > 0 )); then
-    sudo apt-get update
-    sudo apt-get install -y "${missing[@]}"
+    quillui_linux_backend_apt_get update
+    quillui_linux_backend_apt_get install -y --fix-missing "${missing[@]}"
   fi
+}
+
+quillui_artifact_path_from_file() {
+  local artifact_path_file="$1"
+  local output_var="$2"
+  local resolved_artifact_path=""
+
+  [[ -s "$artifact_path_file" ]] || return 1
+  IFS= read -r resolved_artifact_path < "$artifact_path_file" || true
+  if [[ -z "$resolved_artifact_path" ]]; then
+    echo "Artifact path file is empty: $artifact_path_file" >&2
+    return 66
+  fi
+  if [[ ! -x "$resolved_artifact_path" ]]; then
+    echo "Artifact path is missing or not executable: $artifact_path_file -> $resolved_artifact_path" >&2
+    return 66
+  fi
+
+  quillui_assign_output "$output_var" "$resolved_artifact_path"
 }
 
 quillui_resolve_linux_backend_executable() {
@@ -754,92 +1062,71 @@ quillui_resolve_linux_backend_executable() {
     return
   fi
 
-  if [[ "$product" == "quill-enchanted-linux" || "$product" == "quill-chat-linux" ]]; then
-    local enchanted_app_dir
-    local enchanted_backend_facade
-    local enchanted_default_work_root="$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build/$product"
-    local enchanted_work_root
+  if quillui_backend_generated_app_build_spec_for_product "$product" >/dev/null; then
+    quillui_resolve_generated_app_executable "$product" "$output_var"
+    return $?
+  fi
 
-    enchanted_app_dir="$(quillui_resolve_enchanted_source_dir "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR")"
-    enchanted_backend_facade="$(quillui_generated_app_backend_facade)" || return $?
-    if [[ -n "$enchanted_backend_facade" ]]; then
-      enchanted_default_work_root="$enchanted_default_work_root-$enchanted_backend_facade"
-    fi
-    enchanted_work_root="${QUILLUI_ENCHANTED_BUILD_WORKDIR:-${QUILLUI_QUILL_CHAT_BUILD_WORKDIR:-$enchanted_default_work_root}}"
+  local linux_build_backend
+  linux_build_backend="$(quillui_require_requested_backend_for_product "$product")" || return $?
 
-    if [[ ! -d "$enchanted_app_dir" ]]; then
-      quillui_print_enchanted_source_missing "$enchanted_app_dir"
+  if [[ "${QUILLUI_BACKEND_SKIP_BUILD:-0}" == "1" ]]; then
+    local cached_executable
+    quillui_require_backend_product_build_stamp \
+      "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" \
+      "$product" \
+      "$linux_build_backend" || return $?
+    cached_executable="$(
+      find "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" -path "*/debug/$product" -type f -perm -111 2>/dev/null | head -n 1 || true
+    )"
+    if [[ -z "$cached_executable" ]]; then
+      echo "No cached executable found for $product under $QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" >&2
       exit 66
     fi
-
-    if [[ "${QUILLUI_BACKEND_SKIP_BUILD:-0}" == "1" ]]; then
-      local cached_executable
-      cached_executable="$(
-        find "$enchanted_work_root/.build-check" -path "*/debug/$product" -type f -perm -111 2>/dev/null | head -n 1 || true
-      )"
-      if [[ -z "$cached_executable" ]]; then
-        echo "No cached executable found for $product under $enchanted_work_root/.build-check" >&2
-        exit 66
-      fi
-      quillui_assign_output "$output_var" "$cached_executable" || return $?
-      return
-    fi
-
-    QUILLUI_ENCHANTED_BUILD_WORKDIR="$enchanted_work_root" \
-      QUILLUI_ENCHANTED_PRODUCT_NAME="$product" \
-      QUILLUI_ENCHANTED_BACKEND_FACADE="$enchanted_backend_facade" \
-      "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/build-enchanted-linux.sh"
-
-    local enchanted_bin_path
-    if [[ "$enchanted_backend_facade" == "qt" ]]; then
-      enchanted_bin_path="$(QUILLUI_LINUX_BACKEND=qt "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" swift build \
-        --package-path "$enchanted_work_root/package" \
-        --scratch-path "$enchanted_work_root/.build-check" \
-        --show-bin-path)"
-    else
-      enchanted_bin_path="$(swift build \
-        --package-path "$enchanted_work_root/package" \
-        --scratch-path "$enchanted_work_root/.build-check" \
-        --show-bin-path)"
-    fi
-    quillui_assign_output "$output_var" "$enchanted_bin_path/$product" || return $?
+    quillui_assign_output "$output_var" "$cached_executable" || return $?
   else
-    local linux_build_backend
-    linux_build_backend="$(quillui_require_requested_backend_for_product "$product")" || return $?
-
-    if [[ "${QUILLUI_BACKEND_SKIP_BUILD:-0}" == "1" ]]; then
-      local cached_executable
-      quillui_require_backend_product_build_stamp \
-        "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" \
-        "$product" \
-        "$linux_build_backend" || return $?
-      cached_executable="$(
-        find "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" -path "*/debug/$product" -type f -perm -111 2>/dev/null | head -n 1 || true
-      )"
-      if [[ -z "$cached_executable" ]]; then
-        echo "No cached executable found for $product under $QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" >&2
-        exit 66
-      fi
-      quillui_assign_output "$output_var" "$cached_executable" || return $?
-    else
-      "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/prepare-linux-build-backend.sh" \
-        --backend "$linux_build_backend" \
-        --scratch-path "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux"
+    "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/prepare-linux-build-backend.sh" \
+      --backend "$linux_build_backend" \
+      --scratch-path "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux"
+    # Retry-on-transient-crash: under high parallelism on a memory-constrained CI
+    # runner, a swift compiler frontend can die mid `-parseable-output`, leaving
+    # SwiftPM to read truncated JSON and abort with "Internal Error: dataCorrupted
+    # ... Corrupted JSON ... unexpected end of file". This is intermittent and
+    # main-wide (it has no connection to the product being built); the incremental
+    # rebuild resumes from where it crashed and succeeds. Retry up to 3x ONLY on
+    # that exact signature so genuine build failures still surface immediately.
+    local _qui_build_attempt=0 _qui_build_rc=0 _qui_build_log
+    _qui_build_log="$(mktemp)"
+    while true; do
+      _qui_build_attempt=$((_qui_build_attempt + 1))
+      _qui_build_rc=0
       QUILLUI_LINUX_BACKEND="$linux_build_backend" \
         "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" \
-        swift build --scratch-path "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" --product "$product"
-      quillui_record_backend_product_build \
-        "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" \
-        "$product" \
-        "$linux_build_backend" || return $?
-      local bin_path
-      bin_path="$(
-        QUILLUI_LINUX_BACKEND="$linux_build_backend" \
-          "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" \
-          swift build --scratch-path "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" --show-bin-path
-      )"
-      quillui_assign_output "$output_var" "$bin_path/$product" || return $?
-    fi
+        swift build --disable-index-store --scratch-path "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" --product "$product" \
+        > "$_qui_build_log" 2>&1 || _qui_build_rc=$?
+      cat "$_qui_build_log"
+      if [[ $_qui_build_rc -eq 0 ]]; then
+        break
+      fi
+      if [[ $_qui_build_attempt -lt 3 ]] && grep -q "Corrupted JSON" "$_qui_build_log"; then
+        echo "quillui: transient 'Corrupted JSON' compiler-frontend crash building '$product' (attempt $_qui_build_attempt) — retrying incremental build" >&2
+        continue
+      fi
+      rm -f "$_qui_build_log"
+      return $_qui_build_rc
+    done
+    rm -f "$_qui_build_log"
+    quillui_record_backend_product_build \
+      "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" \
+      "$product" \
+      "$linux_build_backend" || return $?
+    local bin_path
+    bin_path="$(
+      QUILLUI_LINUX_BACKEND="$linux_build_backend" \
+        "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" \
+        swift build --disable-index-store --scratch-path "$QUILLUI_LINUX_BACKEND_SMOKE_ROOT_DIR/.build-linux" --show-bin-path
+    )"
+    quillui_assign_output "$output_var" "$bin_path/$product" || return $?
   fi
 }
 

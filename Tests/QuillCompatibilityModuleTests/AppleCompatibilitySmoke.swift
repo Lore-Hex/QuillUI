@@ -12,7 +12,14 @@ import ApplicationServices
 import CoreGraphics
 import Alamofire
 import os
+// QuillUI supplies the gdk-pixbuf-backed RSImage.tiffRepresentation (the
+// QuillFoundation member is @_disfavoredOverload passthrough), which the
+// images round-trip below depends on for PNG -> TIFF transcoding.
+import QuillUI
 
+// @MainActor: these helpers exercise the AppKit surface, which is
+// NSResponder-rooted main-actor isolated as of #512 (Apple semantics).
+@MainActor
 enum AppleCompatibilitySmoke {
     struct AppleServiceResult {
         var pasteboardString: String?
@@ -47,6 +54,8 @@ enum AppleCompatibilitySmoke {
 
     struct AppKitImageResult {
         var sizeRoundTrip: Bool
+        var focusBitmapCreated: Bool
+        var copyDrawReplacesDestination: Bool
         var namedImagePlaceholder: Bool
         var systemImagePlaceholder: Bool
         var workspaceFileIconPlaceholder: Bool
@@ -56,6 +65,39 @@ enum AppleCompatibilitySmoke {
         var bitmapRepresentationRoundTrip: Bool
         var windowTabbingRoundTrip: Bool
         var operations: Set<String>
+    }
+
+    struct AppKitWorkspaceOpenResult {
+        var directOpenSucceeded: Bool
+        var configurationOpenSucceeded: Bool
+        var configurationCompletionSucceeded: Bool
+        var openedURLs: [URL]
+        var operations: Set<String>
+    }
+
+    struct AppKitAudioResult {
+        var dataSoundCreated: Bool
+        var playSucceeded: Bool
+        var stopSucceeded: Bool
+        var playCount: Int
+        var stopCount: Int
+        var stoppedAfterStop: Bool
+        var operations: Set<String>
+    }
+
+    private final class WorkspaceOpenRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storedURLs: [URL] = []
+
+        var urls: [URL] {
+            lock.withLock { storedURLs }
+        }
+
+        func append(_ url: URL) {
+            lock.withLock {
+                storedURLs.append(url)
+            }
+        }
     }
 
     struct AppKitGeometryResult {
@@ -165,6 +207,7 @@ enum AppleCompatibilitySmoke {
         var childRemovalClearsParent: Bool
         var tabbedWindowsRoundTrip: Bool
         var applicationTabIdentifierLookup: Bool
+        var applicationIconImageIsConcrete: Bool
         var sheetLifecycleRoundTrip: Bool
     }
 
@@ -215,7 +258,9 @@ enum AppleCompatibilitySmoke {
         var rejectedFirstResponderPreservesCurrent: Bool
         var clearingFirstResponderResignsCurrent: Bool
         var applicationSendEventDispatchesToFirstResponder: Bool
+        var applicationSendEventDispatchesMagnifyToFirstResponder: Bool
         var applicationCurrentEventTracksDispatch: Bool
+        var magnifyEventMasksAreAvailable: Bool
         var localEventMonitorCanRewriteEvent: Bool
         var localEventMonitorCanCancelEvent: Bool
         var globalEventMonitorObservesDispatchedEvent: Bool
@@ -249,6 +294,10 @@ enum AppleCompatibilitySmoke {
     }
 
     struct AppKitTextViewEditingResult {
+        var defaultTextSystemIsWired: Bool
+        var replacementTextStorageRewiresLayoutManager: Bool
+        var replacementLayoutManagerRewiresTextSystem: Bool
+        var replacementTextContainerRewiresLayoutManager: Bool
         var replaceUpdatesStringAndStorage: Bool
         var insertUsesSelectedRange: Bool
         var attributedInsertUsesStringContents: Bool
@@ -436,6 +485,7 @@ enum AppleCompatibilitySmoke {
         try service.unregister()
         let launchServiceDisabled = service.status == .notRegistered
 
+        QuillUpdateService.shared.reset()
         let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
 
         return AppleServiceResult(
@@ -466,11 +516,16 @@ enum AppleCompatibilitySmoke {
     }
 
     static func runLowerLevelServiceSmoke() throws -> Bool {
-        guard let certificate = SecCertificateCreateWithData(nil, Data([1, 2, 3]) as CFData) else {
+        // No `as CFData`/`as CFArray`: the shim typealiases are Data/[Any], and
+        // the bare names are ambiguous with CoreFoundation's own under
+        // swift-corelibs-foundation.
+        guard let certificate = SecCertificateCreateWithData(nil, Data([1, 2, 3])) else {
             return false
         }
         let trust = SecTrust()
-        guard SecTrustSetAnchorCertificates(trust, [certificate] as CFArray) == errSecSuccess else {
+        // Module-qualified: QuillFoundation (re-exported via QuillKit) also
+        // declares errSecSuccess for Security-less Telegram islands.
+        guard SecTrustSetAnchorCertificates(trust, [certificate]) == Security.errSecSuccess else {
             return false
         }
         SecTrustSetAnchorCertificatesOnly(trust, true)
@@ -479,6 +534,9 @@ enum AppleCompatibilitySmoke {
         }
 
         guard AXIsProcessTrustedWithOptions(nil) == false else {
+            return false
+        }
+        guard AXIsProcessTrusted() == false else {
             return false
         }
         let element = AXUIElementCreateSystemWide()
@@ -507,35 +565,36 @@ enum AppleCompatibilitySmoke {
 
     @MainActor
     static func runDiagnosticFallbackSmoke() throws -> DiagnosticFallbackResult {
-        QuillCompatibilityDiagnostics.shared.clear()
+        let captured = try QuillCompatibilityDiagnostics.shared.captureIsolatedEvents {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
 
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            let synthesizer = AVSpeechSynthesizer()
+            synthesizer.speak(AVSpeechUtterance(string: "hello"))
 
-        let synthesizer = AVSpeechSynthesizer()
-        synthesizer.speak(AVSpeechUtterance(string: "hello"))
+            var authorizationStatus: SFSpeechRecognizerAuthorizationStatus?
+            SFSpeechRecognizer.requestAuthorization { status in
+                authorizationStatus = status
+            }
+            _ = SFSpeechRecognizer()?.recognitionTask(with: SFSpeechAudioBufferRecognitionRequest()) { _, _ in }
 
-        var authorizationStatus: SFSpeechRecognizerAuthorizationStatus?
-        SFSpeechRecognizer.requestAuthorization { status in
-            authorizationStatus = status
+            _ = CGEventSource.keyState(.combinedSessionState, key: 42)
+            CGEvent(keyboardEventSource: CGEventSource(stateID: .combinedSessionState), virtualKey: 42, keyDown: true)?
+                .post(tap: .cghidEventTap)
+            QuillHotkeyService.shared.registerSingleUseSpace(modifiers: []) {
+                nil
+            }
+
+            _ = SecTrustEvaluateWithError(SecTrust(), nil)
+
+            try SMAppService.mainApp.register()
+            try SMAppService.mainApp.unregister()
+            return authorizationStatus == .denied
         }
-        _ = SFSpeechRecognizer()?.recognitionTask(with: SFSpeechAudioBufferRecognitionRequest()) { _, _ in }
-
-        _ = CGEventSource.keyState(.combinedSessionState, key: 42)
-        CGEvent(keyboardEventSource: CGEventSource(stateID: .combinedSessionState), virtualKey: 42, keyDown: true)?
-            .post(tap: .cghidEventTap)
-        QuillHotkeyService.shared.registerSingleUseSpace(modifiers: []) {
-            nil
-        }
-
-        _ = SecTrustEvaluateWithError(SecTrust(), nil)
-
-        try SMAppService.mainApp.register()
-        try SMAppService.mainApp.unregister()
 
         return DiagnosticFallbackResult(
-            operations: Set(QuillCompatibilityDiagnostics.shared.events.map(\.operation)),
-            speechAuthorizationDenied: authorizationStatus == .denied
+            operations: Set(captured.events.map(\.operation)),
+            speechAuthorizationDenied: captured.result
         )
     }
 
@@ -600,8 +659,8 @@ enum AppleCompatibilitySmoke {
         let manager = NSFontManager.shared
         let fonts = manager.availableFonts()
         let secondFonts = manager.availableFonts()
-        let families = manager.availableFontFamilies()
-        let secondFamilies = manager.availableFontFamilies()
+        let families = manager.availableFontFamilies
+        let secondFamilies = manager.availableFontFamilies
         let helveticaMembers = manager.availableMembers(ofFontFamily: "Helvetica")
         let secondHelveticaMembers = manager.availableMembers(ofFontFamily: "Helvetica")
 
@@ -703,47 +762,158 @@ enum AppleCompatibilitySmoke {
     }
 
     static func runAppKitImageSmoke() throws -> AppKitImageResult {
-        QuillCompatibilityDiagnostics.shared.clear()
+        let captured = QuillCompatibilityDiagnostics.shared.captureIsolatedEvents {
+            let size = NSSize(width: 24, height: 16)
+            let image = NSImage(size: size)
+            let sizeRoundTrip = image.size == size
+            image.lockFocus()
+            let focusContextActive = QuillGraphicsContextState.currentContext != nil
+            QuillGraphicsContextState.currentContext?.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+            QuillGraphicsContextState.currentContext?.fill(NSRect(x: 0, y: 0, width: 24, height: 16))
+            image.unlockFocus()
+            let focusImage = image.cgImage
+            let focusBitmapCreated =
+                focusContextActive &&
+                focusImage?.width == 24 &&
+                focusImage?.height == 16 &&
+                focusImage?.quillBGRAPixels?.contains(where: { $0 != 0 }) == true
 
-        let size = NSSize(width: 24, height: 16)
-        let image = NSImage(size: size)
-        let sizeRoundTrip = image.size == size
-        image.lockFocus()
-        image.draw(
-            in: NSRect(x: 0, y: 0, width: 24, height: 16),
-            from: NSRect(x: 0, y: 0, width: 12, height: 8),
-            operation: .copy,
-            fraction: 0.5
-        )
-        image.unlockFocus()
+            let source = NSImage(size: NSSize(width: 4, height: 4))
+            source.lockFocus()
+            QuillGraphicsContextState.currentContext?.setFillColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+            QuillGraphicsContextState.currentContext?.fill(NSRect(x: 0, y: 0, width: 4, height: 4))
+            source.unlockFocus()
 
-        let namedImage = NSImage(named: "StatusBarIcon")
-        let systemImage = NSImage(systemName: "paperplane.fill")
-        let workspaceFileIcon = NSWorkspace.shared.icon(forFile: "/tmp/enchanted-export.txt")
-        let workspaceContentTypeIcon = NSWorkspace.shared.icon(forContentType: "public.plain-text")
-        let missingBundleApplication = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: "com.quillui.missing.AppKitWorkspaceSmoke"
-        )
-        let missingSchemeApplication = NSWorkspace.shared.urlForApplication(
-            toOpen: URL(string: "quillui-missing-scheme://workspace-smoke")!
-        )
-        let encoded = Data([0xFF, 0xD8, 0xFF, 0xD9])
-        let rep = NSBitmapImageRep(data: encoded)
-        NSWindow.allowsAutomaticWindowTabbing = false
-        let windowTabbingRoundTrip = NSWindow.allowsAutomaticWindowTabbing == false
-        NSWindow.allowsAutomaticWindowTabbing = true
+            let destination = NSImage(size: NSSize(width: 4, height: 4))
+            destination.lockFocus()
+            QuillGraphicsContextState.currentContext?.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+            QuillGraphicsContextState.currentContext?.fill(NSRect(x: 0, y: 0, width: 4, height: 4))
+            source.draw(
+                in: NSRect(x: 0, y: 0, width: 4, height: 4),
+                from: NSRect(x: 0, y: 0, width: 4, height: 4),
+                operation: .copy,
+                fraction: 1
+            )
+            destination.unlockFocus()
+            let copyPixel = destination.cgImage?.quillBGRAPixels?.prefix(4).map(Int.init) ?? []
+            let copyDrawReplacesDestination =
+                copyPixel.count == 4 &&
+                copyPixel[0] <= 8 &&
+                copyPixel[1] <= 8 &&
+                copyPixel[2] >= 100 &&
+                copyPixel[2] <= 160 &&
+                copyPixel[3] >= 100 &&
+                copyPixel[3] <= 160
+
+            let namedImage = NSImage(named: "StatusBarIcon")
+            let systemImage = NSImage(systemName: "paperplane.fill")
+            let workspaceFileIcon = NSWorkspace.shared.icon(forFile: "/tmp/enchanted-export.txt")
+            let workspaceContentTypeIcon = NSWorkspace.shared.icon(forContentType: "public.plain-text")
+            let missingBundleApplication = NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: "com.quillui.missing.AppKitWorkspaceSmoke"
+            )
+            let missingSchemeApplication = NSWorkspace.shared.urlForApplication(
+                toOpen: URL(string: "quillui-missing-scheme://workspace-smoke")!
+            )
+            let encoded = Data([0xFF, 0xD8, 0xFF, 0xD9])
+            let rep = NSBitmapImageRep(data: encoded)
+            NSWindow.allowsAutomaticWindowTabbing = false
+            let windowTabbingRoundTrip = NSWindow.allowsAutomaticWindowTabbing == false
+            NSWindow.allowsAutomaticWindowTabbing = true
+
+            return (
+                sizeRoundTrip: sizeRoundTrip,
+                focusBitmapCreated: focusBitmapCreated,
+                copyDrawReplacesDestination: copyDrawReplacesDestination,
+                namedImagePlaceholder: namedImage?.size == CGSize(width: 32, height: 32),
+                systemImagePlaceholder: systemImage?.size == CGSize(width: 32, height: 32),
+                workspaceFileIconPlaceholder: workspaceFileIcon.size == CGSize(width: 32, height: 32),
+                workspaceContentTypeIconPlaceholder: workspaceContentTypeIcon.size == CGSize(width: 32, height: 32),
+                unknownBundleApplicationMissing: missingBundleApplication == nil,
+                unknownSchemeApplicationMissing: missingSchemeApplication == nil,
+                bitmapRepresentationRoundTrip: rep?.representation(using: .jpeg, properties: [.compressionFactor: 0.8]) == encoded,
+                windowTabbingRoundTrip: windowTabbingRoundTrip
+            )
+        }
 
         return AppKitImageResult(
-            sizeRoundTrip: sizeRoundTrip,
-            namedImagePlaceholder: namedImage?.size == CGSize(width: 32, height: 32),
-            systemImagePlaceholder: systemImage?.size == CGSize(width: 32, height: 32),
-            workspaceFileIconPlaceholder: workspaceFileIcon.size == CGSize(width: 32, height: 32),
-            workspaceContentTypeIconPlaceholder: workspaceContentTypeIcon.size == CGSize(width: 32, height: 32),
-            unknownBundleApplicationMissing: missingBundleApplication == nil,
-            unknownSchemeApplicationMissing: missingSchemeApplication == nil,
-            bitmapRepresentationRoundTrip: rep?.representation(using: .jpeg, properties: [.compressionFactor: 0.8]) == encoded,
-            windowTabbingRoundTrip: windowTabbingRoundTrip,
-            operations: Set(QuillCompatibilityDiagnostics.shared.events.map(\.operation))
+            sizeRoundTrip: captured.result.sizeRoundTrip,
+            focusBitmapCreated: captured.result.focusBitmapCreated,
+            copyDrawReplacesDestination: captured.result.copyDrawReplacesDestination,
+            namedImagePlaceholder: captured.result.namedImagePlaceholder,
+            systemImagePlaceholder: captured.result.systemImagePlaceholder,
+            workspaceFileIconPlaceholder: captured.result.workspaceFileIconPlaceholder,
+            workspaceContentTypeIconPlaceholder: captured.result.workspaceContentTypeIconPlaceholder,
+            unknownBundleApplicationMissing: captured.result.unknownBundleApplicationMissing,
+            unknownSchemeApplicationMissing: captured.result.unknownSchemeApplicationMissing,
+            bitmapRepresentationRoundTrip: captured.result.bitmapRepresentationRoundTrip,
+            windowTabbingRoundTrip: captured.result.windowTabbingRoundTrip,
+            operations: Set(captured.events.map(\.operation))
+        )
+    }
+
+    static func runAppKitWorkspaceOpenSmoke() -> AppKitWorkspaceOpenResult {
+        let captured = QuillCompatibilityDiagnostics.shared.captureIsolatedEvents {
+            let recorder = WorkspaceOpenRecorder()
+            QuillWorkspace.installOpenBackend(QuillWorkspace.OpenBackend(name: "appkit-workspace-test") { url in
+                recorder.append(url)
+                return true
+            })
+            defer { QuillWorkspace.installOpenBackend(nil) }
+
+            let url = URL(string: "https://example.com/quill-appkit-workspace")!
+            let directOpenSucceeded = NSWorkspace.shared.open(url)
+            let configuration = NSWorkspace.OpenConfiguration()
+            var configurationCompletionSucceeded = false
+            NSWorkspace.shared.open(url, configuration: configuration) { _, error in
+                configurationCompletionSucceeded = error == nil
+            }
+
+            return (
+                directOpenSucceeded: directOpenSucceeded,
+                configurationOpenSucceeded: recorder.urls.count == 2,
+                configurationCompletionSucceeded: configurationCompletionSucceeded,
+                openedURLs: recorder.urls
+            )
+        }
+
+        return AppKitWorkspaceOpenResult(
+            directOpenSucceeded: captured.result.directOpenSucceeded,
+            configurationOpenSucceeded: captured.result.configurationOpenSucceeded,
+            configurationCompletionSucceeded: captured.result.configurationCompletionSucceeded,
+            openedURLs: captured.result.openedURLs,
+            operations: Set(captured.events.map(\.operation))
+        )
+    }
+
+    static func runAppKitAudioSmoke() -> AppKitAudioResult {
+        QuillAudioPlayerService.shared.resetAll()
+        let captured = QuillCompatibilityDiagnostics.shared.captureIsolatedEvents {
+            let sound = NSSound(data: Data([1, 2, 3]))
+            let playSucceeded = sound?.play() ?? false
+            let stopSucceeded = sound?.stop() ?? false
+            let state = QuillAudioPlayerService.shared.playerStates.first {
+                $0.source == .data(byteCount: 3)
+            }
+
+            return (
+                dataSoundCreated: sound != nil,
+                playSucceeded: playSucceeded,
+                stopSucceeded: stopSucceeded,
+                playCount: state?.playCount ?? 0,
+                stopCount: state?.stopCount ?? 0,
+                stoppedAfterStop: state?.isPlaying == false
+            )
+        }
+
+        return AppKitAudioResult(
+            dataSoundCreated: captured.result.dataSoundCreated,
+            playSucceeded: captured.result.playSucceeded,
+            stopSucceeded: captured.result.stopSucceeded,
+            playCount: captured.result.playCount,
+            stopCount: captured.result.stopCount,
+            stoppedAfterStop: captured.result.stoppedAfterStop,
+            operations: Set(captured.events.map(\.operation))
         )
     }
 
@@ -948,6 +1118,11 @@ enum AppleCompatibilitySmoke {
         let applicationTabIdentifierLookup =
             tabMatches.count == 1 &&
             tabMatches.first === matchingTabWindow
+        let applicationIconImageIsConcrete =
+            app.applicationIconImage.size.width.isFinite &&
+            app.applicationIconImage.size.height.isFinite &&
+            app.applicationIconImage.size.width > 0 &&
+            app.applicationIconImage.size.height > 0
 
         let sheetParent = NSWindow()
         let sheet = NSWindow()
@@ -975,6 +1150,7 @@ enum AppleCompatibilitySmoke {
             childRemovalClearsParent: childRemovalClearsParent,
             tabbedWindowsRoundTrip: tabbedWindowsRoundTrip,
             applicationTabIdentifierLookup: applicationTabIdentifierLookup,
+            applicationIconImageIsConcrete: applicationIconImageIsConcrete,
             sheetLifecycleRoundTrip: sheetLifecycleRoundTrip
         )
     }
@@ -1630,6 +1806,15 @@ enum AppleCompatibilitySmoke {
         let applicationSendEventDispatchesToFirstResponder =
             dispatchRecorder.events == ["keyDown"]
         let applicationCurrentEventTracksDispatch = app.currentEvent === dispatchedEvent
+        dispatchRecorder.events.removeAll()
+        app.sendEvent(makeDispatchEvent(type: .magnify))
+        let applicationSendEventDispatchesMagnifyToFirstResponder =
+            dispatchRecorder.events == ["magnify"]
+        let magnifyEventMasksAreAvailable =
+            NSEvent.EventTypeMask.magnify.contains(.magnify) &&
+            NSEvent.EventTypeMask.smartMagnify.contains(.smartMagnify) &&
+            NSEvent.EventTypeMask.any.contains(.magnify) &&
+            NSEvent.EventTypeMask.any.contains(.smartMagnify)
 
         var localEventMonitorCanRewriteEvent = false
         do {
@@ -1709,7 +1894,9 @@ enum AppleCompatibilitySmoke {
             rejectedFirstResponderPreservesCurrent: rejectedFirstResponderPreservesCurrent,
             clearingFirstResponderResignsCurrent: clearingFirstResponderResignsCurrent,
             applicationSendEventDispatchesToFirstResponder: applicationSendEventDispatchesToFirstResponder,
+            applicationSendEventDispatchesMagnifyToFirstResponder: applicationSendEventDispatchesMagnifyToFirstResponder,
             applicationCurrentEventTracksDispatch: applicationCurrentEventTracksDispatch,
+            magnifyEventMasksAreAvailable: magnifyEventMasksAreAvailable,
             localEventMonitorCanRewriteEvent: localEventMonitorCanRewriteEvent,
             localEventMonitorCanCancelEvent: localEventMonitorCanCancelEvent,
             globalEventMonitorObservesDispatchedEvent: globalEventMonitorObservesDispatchedEvent,
@@ -1889,7 +2076,48 @@ enum AppleCompatibilitySmoke {
     static func runAppKitTextViewEditingSmoke() -> AppKitTextViewEditingResult {
         let selectedRangeSentinel = Foundation.NSNotFound
 
-        let replaceView = NSTextView()
+        let customContainer = AppKit.NSTextContainer(size: NSSize(width: 320, height: 240))
+        let wiredView = AppKit.NSTextView(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 240),
+            textContainer: customContainer
+        )
+        let defaultTextSystemIsWired =
+            wiredView.textStorage?.layoutManagers.contains { $0 === wiredView.layoutManager } == true &&
+            wiredView.layoutManager?.textStorage === wiredView.textStorage &&
+            wiredView.layoutManager?.textContainers.contains { $0 === wiredView.textContainer } == true &&
+            customContainer.layoutManager === wiredView.layoutManager
+
+        let previousStorage = wiredView.textStorage
+        let replacementStorage = AppKit.NSTextStorage(string: "replacement")
+        wiredView.textStorage = replacementStorage
+        let replacementTextStorageRewiresLayoutManager =
+            replacementStorage.layoutManagers.contains { $0 === wiredView.layoutManager } &&
+            wiredView.layoutManager?.textStorage === replacementStorage &&
+            previousStorage?.layoutManagers.contains { $0 === wiredView.layoutManager } == false
+
+        let previousLayoutManager = wiredView.layoutManager
+        let replacementLayoutManager = AppKit.NSLayoutManager()
+        wiredView.layoutManager = replacementLayoutManager
+        let previousLayoutManagerDetached = previousLayoutManager.map { previous in
+            !replacementStorage.layoutManagers.contains { $0 === previous } &&
+            !previous.textContainers.contains { $0 === customContainer }
+        } ?? false
+        let replacementLayoutManagerRewiresTextSystem =
+            replacementStorage.layoutManagers.contains { $0 === replacementLayoutManager } &&
+            previousLayoutManagerDetached &&
+            replacementLayoutManager.textStorage === replacementStorage &&
+            replacementLayoutManager.textContainers.contains { $0 === customContainer } &&
+            customContainer.layoutManager === replacementLayoutManager
+
+        let previousContainer = wiredView.textContainer
+        let replacementContainer = AppKit.NSTextContainer(size: NSSize(width: 640, height: 480))
+        wiredView.textContainer = replacementContainer
+        let replacementTextContainerRewiresLayoutManager =
+            replacementContainer.layoutManager === wiredView.layoutManager &&
+            wiredView.layoutManager?.textContainers.contains { $0 === replacementContainer } == true &&
+            !(previousContainer?.layoutManager === wiredView.layoutManager)
+
+        let replaceView = AppKit.NSTextView()
         let replaceDelegate = TextViewDelegateProbe()
         replaceView.delegate = replaceDelegate
         replaceView.string = "Hello world"
@@ -1902,7 +2130,7 @@ enum AppleCompatibilitySmoke {
             replaceDelegate.changeNotifications == 1 &&
             replaceDelegate.changedTextView === replaceView
 
-        let insertView = NSTextView()
+        let insertView = AppKit.NSTextView()
         insertView.string = "Hello world"
         insertView.setSelectedRange(NSRange(location: 6, length: 5))
         insertView.insertText("Quill", replacementRange: NSRange(location: selectedRangeSentinel, length: 0))
@@ -1910,7 +2138,7 @@ enum AppleCompatibilitySmoke {
             insertView.string == "Hello Quill" &&
             insertView.selectedRange == NSRange(location: 11, length: 0)
 
-        let attributedInsertView = NSTextView()
+        let attributedInsertView = AppKit.NSTextView()
         attributedInsertView.string = "Say "
         attributedInsertView.setSelectedRange(NSRange(location: 4, length: 0))
         attributedInsertView.insertText(
@@ -1921,7 +2149,7 @@ enum AppleCompatibilitySmoke {
             attributedInsertView.string == "Say hello" &&
             attributedInsertView.selectedRange == NSRange(location: 9, length: 0)
 
-        let vetoView = NSTextView()
+        let vetoView = AppKit.NSTextView()
         let vetoDelegate = TextViewDelegateProbe()
         vetoDelegate.allowsChanges = false
         vetoView.delegate = vetoDelegate
@@ -1932,7 +2160,7 @@ enum AppleCompatibilitySmoke {
             vetoDelegate.shouldChangeRequests == 1 &&
             vetoDelegate.changeNotifications == 0
 
-        let callbackView = NSTextView()
+        let callbackView = AppKit.NSTextView()
         let callbackDelegate = TextViewDelegateProbe()
         callbackView.delegate = callbackDelegate
         callbackView.string = "abcdef"
@@ -1945,6 +2173,10 @@ enum AppleCompatibilitySmoke {
             callbackDelegate.selectionTextView === callbackView
 
         return AppKitTextViewEditingResult(
+            defaultTextSystemIsWired: defaultTextSystemIsWired,
+            replacementTextStorageRewiresLayoutManager: replacementTextStorageRewiresLayoutManager,
+            replacementLayoutManagerRewiresTextSystem: replacementLayoutManagerRewiresTextSystem,
+            replacementTextContainerRewiresLayoutManager: replacementTextContainerRewiresLayoutManager,
             replaceUpdatesStringAndStorage: replaceUpdatesStringAndStorage,
             insertUsesSelectedRange: insertUsesSelectedRange,
             attributedInsertUsesStringContents: attributedInsertUsesStringContents,
@@ -2347,15 +2579,15 @@ enum AppleCompatibilitySmoke {
     }
 
     static func runOSLogSmoke() -> OSLogResult {
-        QuillCompatibilityDiagnostics.shared.clear()
+        let captured = QuillCompatibilityDiagnostics.shared.captureIsolatedEvents {
+            let logger = Logger(subsystem: "co.lorehex.quillchat", category: "usb-launcher")
+            logger.info("public value: \("visible", privacy: .public)")
+            logger.error("private value: \("hidden", privacy: .private)")
+        }
 
-        let logger = Logger(subsystem: "co.lorehex.quillchat", category: "usb-launcher")
-        logger.info("public value: \("visible", privacy: .public)")
-        logger.error("private value: \("hidden", privacy: .private)")
-
-        let messages = QuillCompatibilityDiagnostics.shared.events.map(\.message).joined(separator: "\n")
+        let messages = captured.events.map(\.message).joined(separator: "\n")
         return OSLogResult(
-            operations: Set(QuillCompatibilityDiagnostics.shared.events.map(\.operation)),
+            operations: Set(captured.events.map(\.operation)),
             renderedPublicValue: messages.contains("visible"),
             redactedPrivateValue: messages.contains("<private>") && !messages.contains("hidden")
         )
@@ -2552,6 +2784,10 @@ private final class EventRecorderResponder: NSResponder {
 
     override func scrollWheel(with event: NSEvent) {
         events.append("scrollWheel")
+    }
+
+    override func magnify(with event: NSEvent) {
+        events.append("magnify")
     }
 }
 

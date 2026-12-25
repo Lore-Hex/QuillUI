@@ -56,12 +56,12 @@ QUILLUI_LINUX_BACKEND=qt QUILLUI_QT_GENERIC=1 \
 echo "==> Building $PRODUCT (QUILLUI_LINUX_BACKEND=qt, QUILLUI_QT_GENERIC=1)"
 QUILLUI_LINUX_BACKEND=qt QUILLUI_QT_GENERIC=1 \
   "$ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" \
-  swift build --scratch-path "$SCRATCH_PATH" --product "$PRODUCT"
+  swift build --disable-index-store --scratch-path "$SCRATCH_PATH" --product "$PRODUCT"
 
 BIN_DIR="$(
   QUILLUI_LINUX_BACKEND=qt QUILLUI_QT_GENERIC=1 \
     "$ROOT_DIR/scripts/swiftpm-preserve-package-resolved.sh" \
-    swift build --scratch-path "$SCRATCH_PATH" --show-bin-path
+    swift build --disable-index-store --scratch-path "$SCRATCH_PATH" --show-bin-path
 )"
 APP_EXECUTABLE="$BIN_DIR/$PRODUCT"
 
@@ -104,6 +104,20 @@ fi
 if [[ -n "$window_id" ]]; then
   quillui_move_window_to_origin "$DISPLAY_ID" "$window_id"
   capture_window="$window_id"
+fi
+
+if [[ "${QUILLUI_QT_GENERIC_VERIFY_SHORTCUT:-1}" == "1" && -n "$window_id" ]]; then
+  echo "==> Verifying Qt .keyboardShortcut(.defaultAction) dispatch"
+  DISPLAY="$DISPLAY_ID" xdotool windowactivate --sync "$window_id" 2>/dev/null || true
+  DISPLAY="$DISPLAY_ID" xdotool windowfocus --sync "$window_id" 2>/dev/null || true
+  DISPLAY="$DISPLAY_ID" xdotool key --window "$window_id" --clearmodifiers Return
+  sleep "${QUILLUI_QT_GENERIC_SHORTCUT_SETTLE_SLEEP:-0.35}"
+
+  if ! grep -q "\\[qt-smoke\\] keyboardShortcut default" "$APP_LOG_PATH"; then
+    echo "Qt .keyboardShortcut(.defaultAction) did not reach the Swift action." >&2
+    quillui_print_backend_app_log_tail "$APP_LOG_PATH" "${QUILLUI_QT_GENERIC_APP_LOG_LINES:-120}"
+    exit 1
+  fi
 fi
 
 DISPLAY="$DISPLAY_ID" import -window "$capture_window" "$SCREENSHOT_PATH"

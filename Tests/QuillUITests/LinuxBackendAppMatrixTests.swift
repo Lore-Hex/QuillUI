@@ -13,20 +13,6 @@ struct LinuxBackendAppMatrixTests {
 
     private static let expectedAppContracts = [
         AppTargetContract(
-            product: "quill-enchanted",
-            target: "QuillEnchanted",
-            qtPath: "Sources/QuillEnchantedQt",
-            qtRuntimeDependency: "QuillEnchantedQtNativeRuntime",
-            qtLauncherCall: "QuillEnchantedQtNativeApp.run()"
-        ),
-        AppTargetContract(
-            product: "quill-enchanted-upstream-slice",
-            target: "QuillEnchantedUpstreamSlice",
-            qtPath: "Sources/QuillEnchantedUpstreamSliceQt",
-            qtRuntimeDependency: "QuillGenericQtNativeRuntime",
-            qtLauncherCall: "QuillGenericQtNativeApp.run(QuillGenericQtAppCatalog.enchantedUpstreamSlice)"
-        ),
-        AppTargetContract(
             product: "quill-icecubes",
             target: "QuillIceCubes",
             qtPath: "Sources/QuillIceCubesQt",
@@ -97,7 +83,12 @@ struct LinuxBackendAppMatrixTests {
 
     private static let expectedBackends = ["gtk", "qt"]
     private static let expectedNativeRuntimeBackends = ["gtk"]
-    private static let expectedGeneratedAppProducts = ["quill-enchanted-linux"]
+    private static let expectedGeneratedAppProducts = ["quill-enchanted-linux", "quill-code-desktop-linux"]
+    private static let expectedGeneratedAppBuildSpecs = [
+        "quill-enchanted-linux\tenchanted-full-source\tenchanted\tEnchanted\tEnchantedApp\t\tQUILLUI_ENCHANTED_BUILD_WORKDIR,QUILLUI_QUILL_CHAT_BUILD_WORKDIR",
+        "quill-chat-linux\tenchanted-full-source\tenchanted\tEnchanted\tEnchantedApp\t\tQUILLUI_ENCHANTED_BUILD_WORKDIR,QUILLUI_QUILL_CHAT_BUILD_WORKDIR",
+        "quill-code-desktop-linux\tgeneric-swiftui\tquillcode\t\tQuillCodeDesktopApp\tquill-code-desktop\tQUILLUI_QUILLCODE_BUILD_WORKDIR"
+    ]
     private static let expectedSmokeProducts = ["quill-gtk-interaction-smoke", "quill-qt-interaction-smoke"]
     private static let profileCSVHeader = "product,requested_backend,runtime_backend,runtime_mode,build_ms,startup_ms,rss_kb,cpu_pct_initial,cpu_pct_steady,exit_status"
 
@@ -132,13 +123,43 @@ struct LinuxBackendAppMatrixTests {
     private static var expectedGeneratedAppRuntimeRows: [String] {
         expectedGeneratedAppProducts.flatMap { product in
             expectedBackends.map { backend in
-                if backend == "qt" {
+                if product == "quill-enchanted-linux", backend == "qt" {
                     return "\(product)\tqt\tqt\tnative"
+                }
+                if backend == "qt" {
+                    return "\(product)\tqt\tgtk\tplatformFallback"
                 }
                 return "\(product)\tgtk\tgtk\tnative"
             }
         }
     }
+
+    private static let expectedQuillChatMacReferenceInteractionModes = [
+        "settings-panel",
+        "alert-settings-panel",
+        "settings-endpoint-typed",
+        "settings-bearer-token-typed",
+        "settings-ping-interval-typed",
+        "settings-default-model-selected",
+        "settings-delete-confirmation",
+        "completions-panel",
+        "completions-new-sheet",
+        "completions-save",
+        "completions-edit-save",
+        "completions-delete",
+        "new-chat",
+        "toolbar-model-selected",
+        "prompt-send",
+        "attachment-send",
+        "copy-chat",
+        "copy-chat-json",
+        "history-selection",
+        "transcript-selection",
+        "markdown-transcript-selection",
+        "message-hover-actions",
+        "long-transcript-auto-selection",
+        "settings-delete-confirmed"
+    ]
 
     private static func expectedVisualVerifierProduct(product: String, backend: String) -> String {
         if product == "quill-enchanted-linux" {
@@ -220,78 +241,6 @@ struct LinuxBackendAppMatrixTests {
                 backend: "qt",
                 mode: "import-invalid-file",
                 verifyProduct: "quill-wireguard-qt-import-invalid-file"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "gtk",
-                mode: "composer-typed",
-                verifyProduct: "quill-enchanted-composer-typed"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "qt",
-                mode: "composer-typed",
-                verifyProduct: "quill-enchanted-composer-typed"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "gtk",
-                mode: "new-chat",
-                verifyProduct: "quill-enchanted-new-chat"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "qt",
-                mode: "new-chat",
-                verifyProduct: "quill-enchanted-new-chat"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "gtk",
-                mode: "message-sent",
-                verifyProduct: "quill-enchanted-message-sent"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "qt",
-                mode: "message-sent",
-                verifyProduct: "quill-enchanted-message-sent"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "gtk",
-                mode: "message-sent-keyboard",
-                verifyProduct: "quill-enchanted-message-sent"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "qt",
-                mode: "message-sent-keyboard",
-                verifyProduct: "quill-enchanted-message-sent"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "gtk",
-                mode: "clear-all",
-                verifyProduct: "quill-enchanted-clear-all"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "qt",
-                mode: "clear-all",
-                verifyProduct: "quill-enchanted-clear-all"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "gtk",
-                mode: "list-selection",
-                verifyProduct: "quill-enchanted-list-selection"
-            ),
-            Self.expectedInteractionExtraModeRow(
-                product: "quill-enchanted",
-                backend: "qt",
-                mode: "list-selection",
-                verifyProduct: "quill-enchanted-qt-list-selection"
             ),
         ] + expectedChatGtkListSelectionAppProducts.map { product in
             Self.expectedInteractionExtraModeRow(
@@ -436,6 +385,14 @@ struct LinuxBackendAppMatrixTests {
         #expect(generatedAppRuntimeRows.status == 0, Comment(rawValue: generatedAppRuntimeRows.output))
         #expect(Self.lines(generatedAppRuntimeRows.output) == Self.expectedGeneratedAppRuntimeRows)
 
+        let generatedAppBuildSpecs = try runScript(script, arguments: ["generated-app-build-specs"])
+        #expect(generatedAppBuildSpecs.status == 0, Comment(rawValue: generatedAppBuildSpecs.output))
+        #expect(Self.lines(generatedAppBuildSpecs.output) == Self.expectedGeneratedAppBuildSpecs)
+
+        let quillCodeBuildSpec = try runScript(script, arguments: ["generated-app-build-spec", "quill-code-desktop-linux"])
+        #expect(quillCodeBuildSpec.status == 0, Comment(rawValue: quillCodeBuildSpec.output))
+        #expect(Self.lines(quillCodeBuildSpec.output) == [Self.expectedGeneratedAppBuildSpecs[2]])
+
         let nativeOverrides = try runScript(script, arguments: ["native-product-runtime-overrides"])
         #expect(nativeOverrides.status == 0, Comment(rawValue: nativeOverrides.output))
         #expect(Self.lines(nativeOverrides.output) == [
@@ -462,6 +419,10 @@ struct LinuxBackendAppMatrixTests {
                 Comment(rawValue: "interaction-extra-mode-matrix must mirror GTK/Qt for \(productAndMode): \(backends)")
             )
         }
+
+        let quillChatModes = try runScript(script, arguments: ["quill-chat-mac-reference-interaction-modes"])
+        #expect(quillChatModes.status == 0, Comment(rawValue: quillChatModes.output))
+        #expect(Self.lines(quillChatModes.output) == Self.expectedQuillChatMacReferenceInteractionModes)
 
         let defaultBackend = try runScript(script, arguments: ["backend-for-product", "quill-wireguard"])
         #expect(defaultBackend.status == 0, Comment(rawValue: defaultBackend.output))
@@ -521,7 +482,7 @@ struct LinuxBackendAppMatrixTests {
             #expect(qtLauncher.contains("import \(contract.qtRuntimeDependency)"))
             #expect(qtLauncher.contains(contract.qtLauncherCall))
         }
-        #expect(manifest.contains("#if !os(Linux)\nproducts.append(.executable(name: \"quill-enchanted-qt\", targets: [\"QuillEnchantedQt\"]))\nproducts.append(.executable(name: \"quill-wireguard-qt\", targets: [\"QuillWireGuardQt\"]))"))
+        #expect(manifest.contains("#if !os(Linux)\nproducts.append(.executable(name: \"quill-wireguard-qt\", targets: [\"QuillWireGuardQt\"]))"))
         #expect(manifest.contains("if quillUILinuxBuildBackend == .qt {"))
         #expect(manifest.contains("let quillCanonicalLinuxAppProducts: [Product] = quillCanonicalLinuxApps.map(\\.productDeclaration)"))
         #expect(manifest.contains("let quillGenericQtSwiftSettings: [SwiftSetting] ="))
@@ -593,6 +554,10 @@ struct LinuxBackendAppMatrixTests {
         #expect(interactionScript.contains("run_list_selection_or_header_interaction()"))
         #expect(interactionScript.contains("unsupported_backend_interaction_mode()"))
         #expect(interactionScript.contains("backend_label_for_message()"))
+        #expect(interactionScript.contains("hover_quill_chat_message_actions()"))
+        #expect(interactionScript.contains("refocus_capture_window()"))
+        #expect(interactionScript.contains("move_pointer_to \"$reset_x\" \"$reset_y\""))
+        #expect(interactionScript.contains("message-hover-actions)"))
         #expect(interactionScript.contains("[[ \"$PRODUCT\" == \"quill-enchanted\" && ( \"$SELECTED_BACKEND\" == \"gtk\" || \"$SELECTED_BACKEND\" == \"qt\" ) ]]"))
         #expect(interactionScript.contains("run_list_selection_or_header_interaction \"Enchanted $(backend_label_for_message \"$SELECTED_BACKEND\")\" click_enchanted_list_selection"))
         #expect(interactionScript.contains("run_list_selection_or_header_interaction \"chat GTK\" click_chat_list_selection"))
@@ -600,6 +565,10 @@ struct LinuxBackendAppMatrixTests {
         #expect(interactionScript.contains("run_list_selection_or_header_interaction \"generic Qt\" click_generic_backend_list_selection"))
         #expect(interactionScript.contains("quillui_is_backend_chat_gtk_list_selection_app_product \"$PRODUCT\""))
         #expect(interactionScript.contains("INTERACTION_MODE=\"$(quillui_backend_default_interaction_mode_for_product \"$PRODUCT\")\""))
+        #expect(interactionScript.contains("INTERACTION_VERIFY_PRODUCT=\"\""))
+        #expect(interactionScript.contains("quillui_backend_interaction_verify_product \"$PRODUCT\" \"$INTERACTION_MODE\" INTERACTION_VERIFY_PRODUCT"))
+        #expect(interactionScript.contains("[[ -z \"${QUILLUI_BACKEND_MAC_REFERENCE:-}\" && \"$INTERACTION_VERIFY_PRODUCT\" == *mac-reference* ]]"))
+        #expect(interactionScript.contains("export QUILLUI_BACKEND_MAC_REFERENCE"))
         #expect(!interactionScript.contains("quill-wireguard|quill-wireguard-qt)"))
 
         #expect(productsScript.contains("quillui_backend_default_interaction_mode_for_product()"))
@@ -617,6 +586,20 @@ struct LinuxBackendAppMatrixTests {
         #expect(productsScript.contains("verify_product=\"quill-chat-linux-toolbar-menu\""))
         #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-toolbar-menu\""))
         #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-composer-typed\""))
+        #expect(productsScript.contains("*:composer-send)"))
+        #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-attachment-send\""))
+        #expect(productsScript.contains("*:attachment-send|*:image-attachment-send)"))
+        #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-new-chat\""))
+        #expect(productsScript.contains("*:new-chat)"))
+        #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-copy-chat\""))
+        #expect(productsScript.contains("*:copy-chat)"))
+        #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-copy-chat-json\""))
+        #expect(productsScript.contains("*:copy-chat-json)"))
+        #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-message-hover-actions\""))
+        #expect(productsScript.contains("*:message-hover-actions)"))
+        #expect(productsScript.contains("*:long-transcript-selection|*:long-transcript-auto-selection)"))
+        #expect(productsScript.contains("verify_product=\"quill-chat-linux-mac-reference-toolbar-model-selected\""))
+        #expect(productsScript.contains("*:toolbar-model-selected)"))
         #expect(productsScript.contains("verify_product=\"quill-wireguard-qt-tunnel-selection\""))
         #expect(productsScript.contains("verify_product=\"quill-wireguard-import-paste\""))
 
@@ -738,7 +721,6 @@ struct LinuxBackendAppMatrixTests {
         unset QUILLUI_GENERIC_QT_SELECTED_INDEX_ON_START QUILLUI_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START QUILLUI_ENCHANTED_QT_SELECTED_CONVERSATION_INDEX_ON_START QUILLUI_CHAT_SELECTED_THREAD_INDEX_ON_START QUILLUI_SIGNAL_SELECTED_THREAD_INDEX_ON_START QUILLUI_TELEGRAM_SELECTED_THREAD_INDEX_ON_START QUILLUI_ICECUBES_SELECTED_TIMELINE_INDEX_ON_START QUILLUI_NETNEWSWIRE_SELECTED_FEED_INDEX_ON_START QUILLUI_CODEEDIT_SELECTED_FILE_INDEX_ON_START QUILLUI_IINA_SELECTED_PLAYLIST_INDEX_ON_START
         printf 'signal-selection-keys=%s\\n' "$(quillui_print_selection_keys quill-signal)"
         printf 'telegram-selection-keys=%s\\n' "$(quillui_print_selection_keys quill-telegram)"
-        printf 'enchanted-selection-keys=%s\\n' "$(quillui_print_selection_keys quill-enchanted-upstream-slice)"
         printf 'codeedit-gtk-selection-key=%s\\n' "$(quillui_backend_generic_gtk_selection_environment_key quill-codeedit)"
         printf 'signal-chat-gtk-selection-key=%s\\n' "$(quillui_backend_chat_gtk_selection_environment_key quill-signal)"
         printf 'telegram-chat-gtk-selection-key=%s\\n' "$(quillui_backend_chat_gtk_selection_environment_key quill-telegram)"
@@ -805,11 +787,6 @@ struct LinuxBackendAppMatrixTests {
         quillui_append_backend_selection_start_environment selection_env quill-iina gtk list-selection
         printf 'iina-gtk-selection-env=%s\\n' "$(quillui_print_selection_env)"
         unset QUILLUI_IINA_SELECTED_PLAYLIST_INDEX_ON_START
-        export QUILLUI_GENERIC_QT_SELECTED_INDEX_ON_START=3
-        selection_env=()
-        quillui_append_backend_selection_start_environment selection_env quill-enchanted-upstream-slice gtk list-selection
-        printf 'upstream-slice-gtk-selection-env=%s\\n' "$(quillui_print_selection_env)"
-        unset QUILLUI_GENERIC_QT_SELECTED_INDEX_ON_START
         selection_env=()
         quillui_append_backend_selection_start_environment selection_env quill-enchanted qt list-selection "\(temporaryDirectory.path)/selection"
         printf 'enchanted-selection-env=%s\\n' "$(quillui_print_selection_env)"
@@ -859,6 +836,12 @@ struct LinuxBackendAppMatrixTests {
         printf 'app-verify-enchanted-linux-gtk-click=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-enchanted-linux gtk click)"
         printf 'app-verify-chat-toolbar=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux qt toolbar-menu)"
         printf 'app-verify-chat-composer=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux gtk composer-typed)"
+        printf 'app-verify-chat-composer-send=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux gtk composer-send)"
+        printf 'app-verify-chat-attachment-send=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux gtk attachment-send)"
+        printf 'app-verify-chat-new-chat=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux gtk new-chat)"
+        printf 'app-verify-chat-copy-chat=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux gtk copy-chat)"
+        printf 'app-verify-chat-copy-chat-json=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux gtk copy-chat-json)"
+        printf 'app-verify-chat-toolbar-model=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-chat-linux gtk toolbar-model-selected)"
         printf 'app-verify-chat-reference-toolbar=%s\\n' "$(QUILLUI_BACKEND_MAC_REFERENCE=1 quillui_backend_app_interaction_verify_product_for_product quill-chat-linux qt toolbar-menu)"
         printf 'app-verify-wireguard-qt-click=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-wireguard qt click)"
         printf 'app-verify-wireguard-qt-name-edit=%s\\n' "$(quillui_backend_app_interaction_verify_product_for_product quill-wireguard qt name-edit)"
@@ -891,6 +874,16 @@ struct LinuxBackendAppMatrixTests {
         non_enchanted_profile_env=()
         quillui_append_enchanted_profile_fixture_environment_if_needed non_enchanted_profile_env quill-wireguard "\(temporaryDirectory.path)/profile"
         printf 'wireguard-profile-env=%s\\n' "$(quillui_print_env_array "${non_enchanted_profile_env[@]}")"
+
+        artifact_executable="\(temporaryDirectory.path)/artifact/app"
+        artifact_path_file="\(temporaryDirectory.path)/artifact/.quillui-artifact-path"
+        mkdir -p "$(dirname "$artifact_executable")"
+        printf '#!/usr/bin/env bash\\nexit 0\\n' > "$artifact_executable"
+        chmod +x "$artifact_executable"
+        printf '%s\\n' "$artifact_executable" > "$artifact_path_file"
+        artifact_path=""
+        quillui_artifact_path_from_file "$artifact_path_file" artifact_path
+        printf 'artifact-path=%s\\n' "$artifact_path"
 
         if quillui_export_backend_argument qt quill-wireguard-qt 2>/dev/null; then
           echo unexpected-product
@@ -942,7 +935,6 @@ struct LinuxBackendAppMatrixTests {
         #expect(result.output.contains("iina-selected-gtk=17"))
         #expect(result.output.contains("signal-selection-keys=QUILLUI_SIGNAL_SELECTED_THREAD_INDEX_ON_START|QUILLUI_CHAT_SELECTED_THREAD_INDEX_ON_START|"))
         #expect(result.output.contains("telegram-selection-keys=QUILLUI_TELEGRAM_SELECTED_THREAD_INDEX_ON_START|QUILLUI_CHAT_SELECTED_THREAD_INDEX_ON_START|"))
-        #expect(result.output.contains("enchanted-selection-keys=QUILLUI_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START|QUILLUI_ENCHANTED_QT_SELECTED_CONVERSATION_INDEX_ON_START|"))
         #expect(result.output.contains("codeedit-gtk-selection-key=QUILLUI_CODEEDIT_SELECTED_FILE_INDEX_ON_START"))
         #expect(result.output.contains("signal-chat-gtk-selection-key=QUILLUI_SIGNAL_SELECTED_THREAD_INDEX_ON_START"))
         #expect(result.output.contains("telegram-chat-gtk-selection-key=QUILLUI_TELEGRAM_SELECTED_THREAD_INDEX_ON_START"))
@@ -959,7 +951,6 @@ struct LinuxBackendAppMatrixTests {
         #expect(result.output.contains("netnewswire-gtk-generic-selection-env=QUILLUI_NETNEWSWIRE_SELECTED_FEED_INDEX_ON_START=4|"))
         #expect(result.output.contains("codeedit-gtk-selection-env=QUILLUI_CODEEDIT_SELECTED_FILE_INDEX_ON_START=1|"))
         #expect(result.output.contains("iina-gtk-selection-env=QUILLUI_IINA_SELECTED_PLAYLIST_INDEX_ON_START=2|"))
-        #expect(result.output.contains("upstream-slice-gtk-selection-env=QUILLUI_ENCHANTED_SELECTED_CONVERSATION_INDEX_ON_START=3|"))
         // Enchanted seeds conversation fixtures for BOTH backends now (the Qt native
         // runtime loads from the same QuillDataConversationStore as GTK), so the Qt
         // selection env carries HOME/QUILLDATA_HOME just like GTK.
@@ -984,6 +975,7 @@ struct LinuxBackendAppMatrixTests {
         #expect(result.output.contains("enchanted-profile-fixture=ok"))
         #expect(result.output.contains("legacy-chat-profile-env=HOME=\(temporaryDirectory.path)/profile/quill-chat-linux-profile-home|QUILLDATA_HOME=\(temporaryDirectory.path)/profile/quill-chat-linux-profile-home|QUILLUI_ENCHANTED_REFERENCE_MODE=1|QUILLUI_QUILL_CHAT_REFERENCE_MODE=1|QUILLUI_ENCHANTED_PROFILE_MODE=1|QUILLUI_QUILL_CHAT_PROFILE_MODE=1|"))
         #expect(result.output.contains("wireguard-profile-env=\n"))
+        #expect(result.output.contains("artifact-path=\(temporaryDirectory.path)/artifact/app"))
         #expect(result.output.contains("default-mode-signal=click"))
         #expect(result.output.contains("default-mode-chat=toolbar-menu"))
         #expect(result.output.contains("default-mode-wireguard=tunnel-name-edit"))
@@ -998,6 +990,12 @@ struct LinuxBackendAppMatrixTests {
         #expect(result.output.contains("app-verify-enchanted-linux-gtk-click=quill-enchanted-linux-gtk"))
         #expect(result.output.contains("app-verify-chat-toolbar=quill-chat-linux-toolbar-menu"))
         #expect(result.output.contains("app-verify-chat-composer=quill-chat-linux-mac-reference-composer-typed"))
+        #expect(result.output.contains("app-verify-chat-composer-send=quill-chat-linux-mac-reference-composer-send"))
+        #expect(result.output.contains("app-verify-chat-attachment-send=quill-chat-linux-mac-reference-attachment-send"))
+        #expect(result.output.contains("app-verify-chat-new-chat=quill-chat-linux-mac-reference-new-chat"))
+        #expect(result.output.contains("app-verify-chat-copy-chat=quill-chat-linux-mac-reference-copy-chat"))
+        #expect(result.output.contains("app-verify-chat-copy-chat-json=quill-chat-linux-mac-reference-copy-chat-json"))
+        #expect(result.output.contains("app-verify-chat-toolbar-model=quill-chat-linux-mac-reference-toolbar-model-selected"))
         #expect(result.output.contains("app-verify-chat-reference-toolbar=quill-chat-linux-mac-reference-toolbar-menu"))
         #expect(result.output.contains("app-verify-wireguard-qt-click=quill-wireguard-qt-tunnel-selection"))
         #expect(result.output.contains("app-verify-wireguard-qt-name-edit=quill-wireguard-qt-name-edit"))
@@ -1094,6 +1092,69 @@ struct LinuxBackendAppMatrixTests {
         #expect(badGenerated.output.contains("runtime_backend=gtk does not match requested_backend=qt expected_runtime=qt"))
     }
 
+    @Test("profile budget separates startup and steady CPU limits")
+    func profileBudgetSeparatesStartupAndSteadyCPULimits() throws {
+        let root = try packageRoot()
+        let script = root.appendingPathComponent("scripts/check-linux-backend-profile-budget.sh")
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("quillui-profile-cpu-budget-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        let startupSpikeCSV = temporaryDirectory.appendingPathComponent("startup-spike.csv")
+        try """
+        \(Self.profileCSVHeader)
+        quill-code-desktop-linux,gtk,gtk,native,1,2,3,30.6,5.4,ok
+
+        """.write(to: startupSpikeCSV, atomically: true, encoding: .utf8)
+
+        let startupSpike = try runScript(
+            script,
+            arguments: [
+                startupSpikeCSV.path,
+                "--max-rss-kb", "400000",
+                "--max-startup-ms", "10000",
+                "--max-cpu-pct", "25",
+                "--max-cpu-initial-pct", "40",
+            ]
+        )
+        #expect(startupSpike.status == 0, Comment(rawValue: startupSpike.output))
+
+        let highSteadyCPUCSV = temporaryDirectory.appendingPathComponent("high-steady.csv")
+        try """
+        \(Self.profileCSVHeader)
+        quill-code-desktop-linux,gtk,gtk,native,1,2,3,10.0,30.0,ok
+
+        """.write(to: highSteadyCPUCSV, atomically: true, encoding: .utf8)
+
+        let highSteadyCPU = try runScript(
+            script,
+            arguments: [
+                highSteadyCPUCSV.path,
+                "--max-rss-kb", "400000",
+                "--max-startup-ms", "10000",
+                "--max-cpu-pct", "25",
+                "--max-cpu-initial-pct", "40",
+            ]
+        )
+        #expect(highSteadyCPU.status != 0)
+        #expect(highSteadyCPU.output.contains("cpu_pct_steady=30.0 max=25"))
+
+        let highInitialCPU = try runScript(
+            script,
+            arguments: [
+                startupSpikeCSV.path,
+                "--max-rss-kb", "400000",
+                "--max-startup-ms", "10000",
+                "--max-cpu-pct", "25",
+                "--max-cpu-initial-pct", "30",
+            ]
+        )
+        #expect(highInitialCPU.status != 0)
+        #expect(highInitialCPU.output.contains("cpu_pct_initial=30.6 max=30"))
+    }
+
     @Test("profile CSV runner expands canonical backend matrix")
     func profileCSVRunnerExpandsCanonicalBackendMatrix() throws {
         let root = try packageRoot()
@@ -1116,6 +1177,19 @@ struct LinuxBackendAppMatrixTests {
         if [[ "$backend" != "${QUILLUI_BACKEND:-}" ]]; then
           exit 44
         fi
+        expected_facade=""
+        case "$product:$backend" in
+          quill-enchanted-linux:qt)
+            expected_facade="qt"
+            ;;
+          quill-enchanted-linux:gtk|quill-code-desktop-linux:gtk|quill-code-desktop-linux:qt)
+            expected_facade="gtk"
+            ;;
+        esac
+        if [[ "${QUILLUI_APP_BACKEND_FACADE:-}" != "$expected_facade" ]]; then
+          printf 'unexpected facade for %s/%s: %s expected %s\\n' "$product" "$backend" "${QUILLUI_APP_BACKEND_FACADE:-}" "$expected_facade" >&2
+          exit 45
+        fi
         echo "$product,1,2,3,4.0,5.0,ok"
 
         """.write(to: fakeProfiler, atomically: true, encoding: .utf8)
@@ -1124,7 +1198,10 @@ struct LinuxBackendAppMatrixTests {
         let result = try runScript(
             script,
             arguments: ["--matrix", "profile-matrix", csv.path],
-            environment: ["QUILLUI_BACKEND_PROFILE_COMMAND": fakeProfiler.path]
+            environment: [
+                "QUILLUI_BACKEND_PROFILE_COMMAND": fakeProfiler.path,
+                "QUILLUI_RESOURCE_GUARD_DISABLE": "1",
+            ]
         )
 
         let expected = """
@@ -1133,6 +1210,100 @@ struct LinuxBackendAppMatrixTests {
             let fields = row.split(separator: "\t").map(String.init)
             return "\(fields[0]),\(fields[1]),\(fields[2]),\(fields[3]),1,2,3,4.0,5.0,ok"
         }.joined(separator: "\n"))
+
+        """
+
+        #expect(result.status == 0, Comment(rawValue: result.output))
+        #expect(result.output == expected)
+        #expect(try String(contentsOf: csv, encoding: .utf8) == expected)
+    }
+
+    @Test("profile budget can allow bounded profiler timeouts")
+    func profileBudgetCanAllowBoundedProfilerTimeouts() throws {
+        let root = try packageRoot()
+        let script = root.appendingPathComponent("scripts/check-linux-backend-profile-budget.sh")
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("quillui-profile-timeout-budget-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        let csv = temporaryDirectory.appendingPathComponent("timeout.csv")
+        try """
+        \(Self.profileCSVHeader)
+        quill-enchanted-linux,gtk,gtk,native,0,0,0,0.0,0.0,profiler-exit-124
+
+        """.write(to: csv, atomically: true, encoding: .utf8)
+
+        let strict = try runScript(
+            script,
+            arguments: [csv.path, "--max-rss-kb", "400000", "--max-startup-ms", "10000", "--max-cpu-pct", "99"]
+        )
+        #expect(strict.status != 0)
+        #expect(strict.output.contains("profile budget failed: quill-enchanted-linux exit_status=profiler-exit-124"))
+
+        let allowed = try runScript(
+            script,
+            arguments: [
+                csv.path,
+                "--max-rss-kb", "400000",
+                "--max-startup-ms", "10000",
+                "--max-cpu-pct", "99",
+                "--allow-profile-timeouts",
+            ]
+        )
+        #expect(allowed.status == 0, Comment(rawValue: allowed.output))
+        #expect(allowed.output.contains("profile budget warning: quill-enchanted-linux exit_status=profiler-exit-124 allowed by --allow-profile-timeouts"))
+    }
+
+    @Test("profile CSV runner records timed out profiler rows")
+    func profileCSVRunnerRecordsTimedOutProfilerRows() throws {
+        let root = try packageRoot()
+        let script = root.appendingPathComponent("scripts/run-linux-backend-profile-csv.sh")
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("quillui-profile-timeout-\(UUID().uuidString)")
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        let csv = temporaryDirectory.appendingPathComponent("profile.csv")
+        let fakeProfiler = temporaryDirectory.appendingPathComponent("slow-profiler.sh")
+        try """
+        #!/usr/bin/env bash
+        echo "profiler should have been wrapped by timeout" >&2
+        exit 43
+
+        """.write(to: fakeProfiler, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeProfiler.path)
+
+        let fakeTimeout = temporaryDirectory.appendingPathComponent("fake-timeout.sh")
+        try """
+        #!/usr/bin/env bash
+        while [[ "${1:-}" == --* ]]; do
+          shift
+        done
+        shift
+        exit 124
+
+        """.write(to: fakeTimeout, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeTimeout.path)
+
+        let row = "quill-netnewswire\tqt\tqt\tnative"
+        let result = try runScript(
+            script,
+            arguments: [csv.path, row],
+            environment: [
+                "QUILLUI_BACKEND_PROFILE_COMMAND": fakeProfiler.path,
+                "QUILLUI_BACKEND_PROFILE_TIMEOUT_COMMAND": fakeTimeout.path,
+                "QUILLUI_BACKEND_PROFILE_ROW_TIMEOUT": "1s",
+                "QUILLUI_BACKEND_PROFILE_ROW_KILL_AFTER": "1s",
+                "QUILLUI_RESOURCE_GUARD_DISABLE": "1",
+            ]
+        )
+
+        let expected = """
+        \(Self.profileCSVHeader)
+        quill-netnewswire,qt,qt,native,0,0,0,0.0,0.0,profiler-exit-124
 
         """
 

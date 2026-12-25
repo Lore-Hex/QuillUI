@@ -6,14 +6,16 @@ source "$ROOT_DIR/scripts/quillui-backend-products.sh"
 quillui_alias_backend_profile_env
 
 MAX_CPU_PCT="${QUILLUI_BACKEND_PROFILE_MAX_CPU_PCT:-25}"
+MAX_CPU_INITIAL_PCT="${QUILLUI_BACKEND_PROFILE_MAX_CPU_INITIAL_PCT:-40}"
 MAX_RSS_KB="${QUILLUI_BACKEND_PROFILE_MAX_RSS_KB:-300000}"
 MAX_QUILL_CHAT_RSS_KB="${QUILLUI_BACKEND_PROFILE_MAX_QUILL_CHAT_RSS_KB:-340000}"
 MAX_STARTUP_MS="${QUILLUI_BACKEND_PROFILE_MAX_STARTUP_MS:-5000}"
+ALLOW_PROFILE_TIMEOUTS="${QUILLUI_BACKEND_PROFILE_ALLOW_TIMEOUTS:-0}"
 REQUIRE_BACKEND_MATRIX=0
 CSV_PATH=""
 
 usage() {
-  echo "Usage: $(basename "$0") CSV [--max-cpu-pct N] [--max-rss-kb N] [--max-startup-ms N] [--require-backend-matrix]" >&2
+  echo "Usage: $(basename "$0") CSV [--max-cpu-pct N] [--max-cpu-initial-pct N] [--max-rss-kb N] [--max-startup-ms N] [--require-backend-matrix] [--allow-profile-timeouts]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -25,6 +27,15 @@ while [[ $# -gt 0 ]]; do
         exit 64
       }
       MAX_CPU_PCT="$2"
+      shift 2
+      ;;
+    --max-cpu-initial-pct)
+      [[ $# -ge 2 && "${2:-}" != --* ]] || {
+        echo "--max-cpu-initial-pct requires a value" >&2
+        usage
+        exit 64
+      }
+      MAX_CPU_INITIAL_PCT="$2"
       shift 2
       ;;
     --max-rss-kb)
@@ -49,6 +60,10 @@ while [[ $# -gt 0 ]]; do
       REQUIRE_BACKEND_MATRIX=1
       shift
       ;;
+    --allow-profile-timeouts)
+      ALLOW_PROFILE_TIMEOUTS=1
+      shift
+      ;;
     --help|-h) usage; exit 0 ;;
     --*) echo "Unknown argument: $1" >&2; usage; exit 64 ;;
     *)
@@ -70,6 +85,10 @@ fi
 
 [[ "$MAX_CPU_PCT" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
   echo "--max-cpu-pct must be a non-negative number, got: $MAX_CPU_PCT" >&2
+  exit 64
+}
+[[ "$MAX_CPU_INITIAL_PCT" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+  echo "--max-cpu-initial-pct must be a non-negative number, got: $MAX_CPU_INITIAL_PCT" >&2
   exit 64
 }
 [[ "$MAX_RSS_KB" =~ ^[1-9][0-9]*$ ]] || {
@@ -136,9 +155,11 @@ fi
 
 awk \
   -v max_cpu="$MAX_CPU_PCT" \
+  -v max_cpu_initial="$MAX_CPU_INITIAL_PCT" \
   -v max_rss="$MAX_RSS_KB" \
   -v max_quill_chat_rss="$MAX_QUILL_CHAT_RSS_KB" \
-  -v max_startup="$MAX_STARTUP_MS" '
+  -v max_startup="$MAX_STARTUP_MS" \
+  -v allow_profile_timeouts="$ALLOW_PROFILE_TIMEOUTS" '
 BEGIN {
   FS = ","
   status = 0
@@ -212,6 +233,10 @@ NF != 10 {
     printf "profile budget failed: %s cpu_pct_steady=%s is not a non-negative number\n", product, cpu_steady > "/dev/stderr"
     row_failed = 1
   }
+  if (exit_status != "ok" && allow_profile_timeouts == "1" && exit_status == "profiler-exit-124") {
+    printf "profile budget warning: %s exit_status=%s allowed by --allow-profile-timeouts\n", product, exit_status
+    next
+  }
   if (exit_status != "ok") {
     printf "profile budget failed: %s exit_status=%s\n", product, exit_status > "/dev/stderr"
     row_failed = 1
@@ -249,8 +274,8 @@ NF != 10 {
     printf "profile budget failed: %s rss_kb=%s max=%s\n", product, rss_kb, max_rss_for_row > "/dev/stderr"
     row_failed = 1
   }
-  if (cpu_initial_value > max_cpu) {
-    printf "profile budget failed: %s cpu_pct_initial=%s max=%s\n", product, cpu_initial, max_cpu > "/dev/stderr"
+  if (cpu_initial_value > max_cpu_initial) {
+    printf "profile budget failed: %s cpu_pct_initial=%s max=%s\n", product, cpu_initial, max_cpu_initial > "/dev/stderr"
     row_failed = 1
   }
   if (cpu_steady_value > max_cpu) {

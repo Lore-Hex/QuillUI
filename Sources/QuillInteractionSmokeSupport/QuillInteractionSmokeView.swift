@@ -45,6 +45,9 @@ public struct QuillInteractionSmokeConfiguration: Equatable, Sendable {
 }
 
 public enum QuillInteractionSmokeScene {
+    // @MainActor: QuillAppWindow.scene is isolated (Scene is whole-protocol
+    // @MainActor, #512/#513); callers are App.body builders, already isolated.
+    @MainActor
     public static func scene(
         for backend: QuillBackendIdentifier
     ) -> some Scene {
@@ -105,6 +108,13 @@ public struct QuillInteractionSmokeView: View {
 
                 Button(isOpen ? "Hide Panel" : "Open Panel") {
                     isOpen.toggle()
+                    // Diagnostic for the CI interaction smoke: proves in the
+                    // captured app log whether the synthetic click actually
+                    // reached the Swift action (vs. being lost before the
+                    // app — wrong window, stale geometry, missed hit-test).
+                    FileHandle.standardError.write(
+                        Data("QUILL-INTERACTION-SMOKE: open-panel button clicked, isOpen=\(isOpen)\n".utf8)
+                    )
                 }
                 .frame(width: 132, height: 36)
             }
@@ -231,24 +241,19 @@ private struct SidebarSheetSmoke: View {
 }
 
 private struct BannerSheetSmoke: View {
-    @State private var isPresented = false
-
     var body: some View {
-        QuillStatusBanner(
+        QuillSheetStatusBanner(
             message: "Banner sheet closed",
             actionTitle: "Settings"
         ) {
-            isPresented.toggle()
-        }
-        .frame(width: 520, alignment: .leading)
-        .sheet(isPresented: $isPresented) {
             SmokeSheetContent(
                 title: "Banner Sheet Open",
-                message: "A Quill status banner action presented this sheet from @State.",
+                message: "A Quill sheet status banner presented this sheet.",
                 width: 420,
                 height: 200
             )
         }
+        .frame(width: 520, alignment: .leading)
     }
 }
 

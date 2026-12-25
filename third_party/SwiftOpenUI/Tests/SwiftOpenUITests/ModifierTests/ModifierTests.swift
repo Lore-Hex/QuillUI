@@ -17,6 +17,7 @@ final class ModifierTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testViewModifierPreservesWrappedContent() {
         let text = Text("hello")
         _ = text.modifier(RedBackground())
@@ -206,7 +207,7 @@ final class ModifierTests: XCTestCase {
 
         XCTAssertTrue(view.isPresented.wrappedValue)
         XCTAssertNotNil(view.onDismiss)
-        XCTAssertEqual(view.sheetContent.content, "sheet")
+        XCTAssertEqual(view.sheetContent().content, "sheet")
     }
 
     func testItemSheetStoresItemBindingAndBuilder() {
@@ -329,6 +330,31 @@ final class ModifierTests: XCTestCase {
         XCTAssertEqual(env_read.wrappedValue.value, 42)
     }
 
+    func testPresentationDismissContextSurvivesChildTaskSuspension() async {
+        let dismissed = expectation(description: "Dismiss action called")
+        let task: Task<Void, Never> = swiftOpenUIWithPresentationDismissAction({
+            dismissed.fulfill()
+        }) {
+            Task {
+                await Task.yield()
+                Environment(\.dismiss).wrappedValue()
+            }
+        }
+        await task.value
+        await fulfillment(of: [dismissed], timeout: 1)
+    }
+
+    func testTaskEnvironmentSurvivesSuspension() async {
+        var environment = EnvironmentValues()
+        environment.colorScheme = .dark
+
+        let value = await withTaskEnvironment(environment) {
+            await Task.yield()
+            return Environment(\.colorScheme).wrappedValue
+        }
+        XCTAssertEqual(value, .dark)
+    }
+
     // MARK: - Environment-read tracker (rebuild-survival)
     //
     // The tracker captures `@Environment(Type.self)` reads so a
@@ -400,6 +426,39 @@ final class ModifierTests: XCTestCase {
         // succeeds because the tracker preserved the object. ===
         let secondRead = Environment(TestObservableLike.self).wrappedValue
         XCTAssertTrue(secondRead === model, "Tracker-restored env must yield the same object instance")
+
+        setCurrentEnvironment(nil)
+    }
+
+    func testEnvironmentReadTrackerPrefersLatestInjectedObjectOnRebuild() {
+        let initialModel = TestObservableLike()
+        initialModel.value = 1
+        let replacementModel = TestObservableLike()
+        replacementModel.value = 2
+
+        var setupEnv = EnvironmentValues()
+        setupEnv.setObject(initialModel)
+        setCurrentEnvironment(setupEnv)
+
+        beginEnvironmentReadTracking()
+        XCTAssertTrue(Environment(TestObservableLike.self).wrappedValue === initialModel)
+        let captured = endEnvironmentReadTracking()
+        XCTAssertEqual(captured?.count, 1)
+
+        var replacementEnv = EnvironmentValues()
+        replacementEnv.setObject(replacementModel)
+        setCurrentEnvironment(replacementEnv)
+
+        var rebuildEnv = EnvironmentValues()
+        for (typeID, obj) in captured ?? [:] {
+            rebuildEnv.setLatestObjectByID(typeID, fallback: obj)
+        }
+        setCurrentEnvironment(rebuildEnv)
+
+        XCTAssertTrue(
+            Environment(TestObservableLike.self).wrappedValue === replacementModel,
+            "Rebuilds should use a newer ancestor-injected object instead of pinning the stale captured instance"
+        )
 
         setCurrentEnvironment(nil)
     }

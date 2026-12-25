@@ -41,6 +41,11 @@ import CGTK
 import CGdkPixbuf
 import BackendGTK4
 
+@_spi(QuillTesting)
+public func quillInstallGTKImageRendererBackend() {
+    installGTK4ImageRendererBackend()
+}
+
 /// Default offscreen canvas size used when callers don't specify one.
 private let defaultRenderSize: (width: Int, height: Int) = (512, 512)
 private let offscreenRenderFlag = "QUILLUI_ENABLE_GTK_OFFSCREEN_RENDER"
@@ -150,6 +155,10 @@ public func quillRenderViewToImage<V: View>(
     guard resolvedWidth > 0, resolvedHeight > 0 else { return nil }
     guard isGTKOffscreenRenderEnabled() else { return nil }
     guard ensureGTKInitialized() else { return nil }
+    // Each offscreen render is its own identity pass: reset the per-pass
+    // @State / mount occurrence counters so repeated renders of the same view
+    // resolve to the SAME identities (state restore + representable reuse).
+    gtkBeginStateIdentityPass()
 
     // 1. Translate the SwiftUI-shaped view into a GtkWidget tree via
     //    SwiftOpenUI's public renderer entry point. The result is a borrowed

@@ -3,7 +3,7 @@ import QuillUI
 import QuillWireGuardCore
 import SwiftUI
 
-#if canImport(WireGuardKit)
+#if canImport(WireGuardKit) && !os(Linux)
 import WireGuardKit
 #endif
 
@@ -14,6 +14,9 @@ public enum QuillWireGuardScene {
     public static let minimumWidth = QuillWireGuardAppMetadata.linuxMinimumWidth
     public static let minimumHeight = QuillWireGuardAppMetadata.linuxMinimumHeight
 
+    // @MainActor: QuillAppWindow.scene is isolated (Scene is whole-protocol
+    // @MainActor, #512/#513); callers are App.body builders, already isolated.
+    @MainActor
     public static func scene() -> some Scene {
         QuillAppWindow.scene(
             title,
@@ -90,6 +93,7 @@ public struct WireGuardFallbackConfigurationView: View {
     /// CPU (vs ~3% baseline). @State persists across rebuilds so the flag holds;
     /// per-selection refreshes still happen via the row tap handler.
     @State private var didFetchInitialLiveStatus = false
+    @State private var didLoadStartupImportConfiguration = false
     /// Last connect/disconnect error, shown inline (e.g. activation needs root).
     @State private var connectErrorText: String?
 
@@ -116,6 +120,7 @@ public struct WireGuardFallbackConfigurationView: View {
                 minHeight: WireGuardFallbackStyle.minimumHeight
             )
             .onAppear {
+                loadStartupImportConfigurationIfNeeded()
                 guard !didFetchInitialLiveStatus else { return }
                 didFetchInitialLiveStatus = true
                 // Loaded device tunnels won't include the fixture default id; select
@@ -151,6 +156,7 @@ public struct WireGuardFallbackConfigurationView: View {
                         .frame(width: 22, height: 22)
                 }
             }
+            .frame(width: WireGuardFallbackStyle.sidebarListContentWidth, alignment: .leading)
             .padding(WireGuardFallbackStyle.sidebarPadding)
 
             Divider()
@@ -417,6 +423,25 @@ public struct WireGuardFallbackConfigurationView: View {
         importErrorText = nil
     }
 
+    private func loadStartupImportConfigurationIfNeeded() {
+        #if os(Linux)
+        guard !didLoadStartupImportConfiguration else { return }
+        didLoadStartupImportConfiguration = true
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["QUILLUI_WIREGUARD_IMPORT_CONFIGURATION_FILE_ON_START"],
+              !path.isEmpty else {
+            return
+        }
+
+        do {
+            importConfigurationText = try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            importErrorText = error.localizedDescription
+        }
+        #endif
+    }
+
     private func hideImportPanel() {
         isImportPanelVisible = false
         importConfigurationText = ""
@@ -504,7 +529,7 @@ public typealias ContentView = WireGuardFallbackConfigurationView
 public struct ContentView: View {
     public init() {}
 
-    #if canImport(WireGuardKit)
+    #if canImport(WireGuardKit) && !os(Linux)
     @State private var tunnels: [TunnelConfiguration] = []
     @State private var selectedTunnelName: String?
 

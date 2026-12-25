@@ -786,6 +786,7 @@ extension ItalicView: WebRenderable {
 extension FontWeightView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
+        guard let weight else { return child }
         let wrapper = document.createElement("span")
         let w: Int
         switch weight {
@@ -1062,6 +1063,20 @@ extension OnChangeTwoArgView: WebRenderable {
     }
 }
 
+extension InitialOnChangeView: WebRenderable {
+    public func webCreateElement() -> JSValue {
+        onChangeCheckAndFire(value: value, initial: initial, action: action)
+        return webRenderView(content)
+    }
+}
+
+extension InitialOnChangeTwoArgView: WebRenderable {
+    public func webCreateElement() -> JSValue {
+        onChangeCheckAndFireTwoArg(value: value, initial: initial, action: action)
+        return webRenderView(content)
+    }
+}
+
 // MARK: - Appearance modifier Web extensions
 
 extension HiddenView: WebRenderable {
@@ -1096,6 +1111,17 @@ extension ButtonStyleModifier: WebRenderable {
     public func webCreateElement() -> JSValue {
         var env = getCurrentEnvironment()
         env.buttonStyle = style
+        let prev = getCurrentEnvironment()
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(prev) }
+        return webRenderView(content)
+    }
+}
+
+extension CustomButtonStyleModifier: WebRenderable {
+    public func webCreateElement() -> JSValue {
+        var env = getCurrentEnvironment()
+        env.customButtonStyle = style
         let prev = getCurrentEnvironment()
         setCurrentEnvironment(env)
         defer { setCurrentEnvironment(prev) }
@@ -1569,9 +1595,9 @@ extension SwiftOpenUI.Button: WebRenderable {
         switch env.buttonStyle {
         case .plain:
             styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .bordered:
+        case .bordered, .accessoryBarAction, .quillPaintMacBordered:
             styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: 1px solid currentColor; background: none; color: inherit; font: inherit; border-radius: 4px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .borderedProminent:
+        case .borderedProminent, .quillPaintMacDefault:
             styleCSS = "padding: 8px 16px; cursor: \(cursorStyle); border: none; background: #007AFF; color: white; font: inherit; border-radius: 6px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
         case .automatic:
             styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
@@ -1937,6 +1963,52 @@ extension FrameView: WebRenderable, WebDescribable {
     }
 }
 
+extension ContainerRelativeFrameView: WebRenderable, WebDescribable {
+    public func webCreateElement() -> JSValue {
+        let child = webRenderView(content)
+        let resolvedCount = max(1, count)
+        let resolvedSpan = min(max(1, span), resolvedCount)
+        let resolvedSpacing = max(0, spacing)
+        let outerSpacing = Double(resolvedCount - 1) * resolvedSpacing
+        let innerSpacing = Double(resolvedSpan - 1) * resolvedSpacing
+        let length = "calc(((100% - \(outerSpacing)px) / \(resolvedCount) * \(resolvedSpan)) + \(innerSpacing)px)"
+        var styles = [
+            "display: flex",
+            "align-items: center",
+            "justify-content: center",
+        ]
+        if axes.contains(.horizontal) {
+            styles.append("width: \(length)")
+            styles.append("flex: 0 0 \(length)")
+        }
+        if axes.contains(.vertical) {
+            styles.append("height: \(length)")
+        }
+
+        let wrapper = document.createElement("div")
+        wrapper.style = .string(styles.joined(separator: "; ") + ";")
+        _ = wrapper.appendChild(child)
+        return wrapper
+    }
+
+    public func webDescribeNode() -> WebDescriptorNode {
+        WebDescriptorNode(
+            kind: .frame,
+            typeName: "ContainerRelativeFrameView",
+            props: .frame(WebFrameDescriptor(
+                width: nil,
+                height: nil,
+                minWidth: nil,
+                minHeight: nil,
+                maxWidth: axes.contains(.horizontal) ? .infinity : nil,
+                maxHeight: axes.contains(.vertical) ? .infinity : nil,
+                alignment: webAlignmentDescriptor(alignment)
+            )),
+            children: [webDescribeView(content)]
+        )
+    }
+}
+
 extension ForegroundColorView: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
@@ -1953,6 +2025,22 @@ extension ForegroundColorView: WebRenderable, WebDescribable {
             kind: .foregroundColor, typeName: "ForegroundColorView",
             props: .foregroundColor(webColorDescriptor(color)),
             children: [webDescribeView(content)])
+    }
+}
+
+extension OptionalForegroundColorView: WebRenderable, WebDescribable {
+    public func webCreateElement() -> JSValue {
+        guard let color else {
+            return webRenderView(content)
+        }
+        return webRenderView(content.foregroundColor(color))
+    }
+
+    public func webDescribeNode() -> WebDescriptorNode {
+        guard let color else {
+            return webDescribeView(content)
+        }
+        return webDescribeView(content.foregroundColor(color))
     }
 }
 
@@ -2015,6 +2103,7 @@ extension FontModifiedView: WebRenderable, WebDescribable {
         case .custom(let size, let weight, _):
             let w: String
             switch weight {
+            case nil:         w = "400"
             case .ultraLight: w = "100"
             case .thin:       w = "200"
             case .light:      w = "300"
@@ -3446,10 +3535,17 @@ extension GridCellSpanView: WebRenderable {
 extension LazyVStack: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
-        div.style = "display: flex; flex-direction: column;"
+        let crossAxisAlignment: String
+        switch alignment {
+        case .leading: crossAxisAlignment = "flex-start"
+        case .center: crossAxisAlignment = "center"
+        case .trailing: crossAxisAlignment = "flex-end"
+        }
+        div.style = "display: flex; flex-direction: column; gap: \(resolveStackSpacing(spacing))px; align-items: \(crossAxisAlignment);"
         for item in items {
-            let child = webRenderView(contentBuilder(item))
-            _ = div.appendChild(child)
+            webRenderChildren(contentBuilder(item)) { child in
+                _ = div.appendChild(child)
+            }
         }
         return div
     }
@@ -3458,10 +3554,17 @@ extension LazyVStack: WebRenderable {
 extension LazyHStack: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
-        div.style = "display: flex; flex-direction: row;"
+        let crossAxisAlignment: String
+        switch alignment {
+        case .top: crossAxisAlignment = "flex-start"
+        case .center: crossAxisAlignment = "center"
+        case .bottom: crossAxisAlignment = "flex-end"
+        }
+        div.style = "display: flex; flex-direction: row; gap: \(resolveStackSpacing(spacing))px; align-items: \(crossAxisAlignment);"
         for item in items {
-            let child = webRenderView(contentBuilder(item))
-            _ = div.appendChild(child)
+            webRenderChildren(contentBuilder(item)) { child in
+                _ = div.appendChild(child)
+            }
         }
         return div
     }
@@ -3656,9 +3759,10 @@ extension SheetModifierView: WebRenderable {
         if isPresented.wrappedValue {
             // Register this sheet as active for transition detection
             host?.currentSheetState[sheetKey] = onDismiss
+            let sheetView = sheetContent()
 
             // Check for dismissal-confirmation interception in sheet content
-            let dismissalConfig = webFindDismissalConfig(sheetContent)
+            let dismissalConfig = webFindDismissalConfig(sheetView)
             let interceptor: (() -> Void)? = dismissalConfig.map { config in
                 { config.isPresented.wrappedValue = true }
             }
@@ -3676,7 +3780,7 @@ extension SheetModifierView: WebRenderable {
                 // Set intercepted sheet dismiss so confirmation buttons can close the sheet
                 let previousInterceptedDismiss = _webInterceptedSheetDismiss
                 _webInterceptedSheetDismiss = { presentedBinding.wrappedValue = false }
-                sheetEl = webRenderView(sheetContent)
+                sheetEl = webRenderView(sheetView)
                 _webInterceptedSheetDismiss = previousInterceptedDismiss
                 setCurrentEnvironment(previousEnv)
             } else {
@@ -3684,7 +3788,7 @@ extension SheetModifierView: WebRenderable {
                 var env = previousEnv
                 env.dismiss = DismissAction { presentedBinding.wrappedValue = false }
                 setCurrentEnvironment(env)
-                sheetEl = webRenderView(sheetContent)
+                sheetEl = webRenderView(sheetView)
                 setCurrentEnvironment(previousEnv)
             }
 
