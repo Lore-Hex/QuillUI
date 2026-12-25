@@ -2404,7 +2404,6 @@ public extension View {
     /// has no effect here: the tabs keep the place the backend gives them.
     func defaultTabBarPlacement(_ defaultPlacement: AdaptableTabBarPlacement) -> Self {
         _ = defaultPlacement
-        recordSwiftUICompatibilityFallback("defaultTabBarPlacement")
         return self
     }
 
